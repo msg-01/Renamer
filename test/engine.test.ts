@@ -198,7 +198,7 @@ async function main() {
   check('journal round-trips', parsed.length, 6);
   check('journal keeps old name', parsed.find((p) => p.newName === 'Chapter 1')?.oldName, 'Chapter 1_bb5ec6');
 
-  console.log('\n=== 11. case-only rename ===');
+  console.log('\n=== 12. case-only rename ===');
 
   const caseDir = await fs.mkdtemp(path.join(os.tmpdir(), 'renamer-case-'));
   await fs.mkdir(path.join(caseDir, 'chapter 5_aaaaaa'));
@@ -207,6 +207,47 @@ async function main() {
   const caseResult = await Renamer.applyRenames(caseItems, caseDir, 'standard');
   check('case-only rename succeeded', caseResult.renamedCount, 1);
   check('case-only rename applied', await fs.stat(path.join(caseDir, 'Chapter 5')).then(() => true), true);
+
+  console.log('\n=== 13. nested apply + revert (parent AND child renamed) ===');
+
+  const exists = (target: string) => fs.stat(target).then(() => true).catch(() => false);
+  const nestDir = await fs.mkdtemp(path.join(os.tmpdir(), 'renamer-nest-'));
+  const outer = path.join(nestDir, 'Series 1_aaaaaa');
+  await fs.mkdir(path.join(outer, 'Chapter 1_bbbbbb'), { recursive: true });
+  await fs.writeFile(path.join(outer, 'Chapter 1_bbbbbb', 'page.jpg'), 'bytes');
+
+  const nestItems = await Renamer.scan(nestDir, { pattern: HASH_RULE, scope: 'folders' });
+  check('parent and child both matched', nestItems.filter((i) => i.matched).length, 2);
+
+  const nestResult = await Renamer.applyRenames(nestItems, nestDir, 'standard');
+  check('both renamed', nestResult.renamedCount, 2);
+  check('parent renamed on disk', await exists(path.join(nestDir, 'Series 1')), true);
+  check(
+    'child followed its parent',
+    await exists(path.join(nestDir, 'Series 1', 'Chapter 1')),
+    true,
+  );
+
+  const nestCsv = await fs.readFile(nestResult.logPath!, 'utf8');
+  check(
+    'journal records the resolved child path',
+    nestCsv.includes('Series 1\\Chapter 1'),
+    true,
+  );
+
+  const nestRevert = await Renamer.revertJournal(nestResult.logPath!);
+  check('both reverted', nestRevert.renamedCount, 2);
+  check('parent name restored', await exists(path.join(nestDir, 'Series 1_aaaaaa')), true);
+  check(
+    'child restored inside original parent',
+    await exists(path.join(nestDir, 'Series 1_aaaaaa', 'Chapter 1_bbbbbb')),
+    true,
+  );
+  check(
+    'child content survived the round trip',
+    await fs.readFile(path.join(nestDir, 'Series 1_aaaaaa', 'Chapter 1_bbbbbb', 'page.jpg'), 'utf8'),
+    'bytes',
+  );
 
   console.log(`\n${failures === 0 ? 'ALL TESTS PASSED' : `${failures} TEST(S) FAILED`}`);
   process.exit(failures === 0 ? 0 : 1);

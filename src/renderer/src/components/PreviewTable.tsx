@@ -85,7 +85,7 @@ export function PreviewTable({
   empty: string;
 }) {
   const visible = items.slice(0, cap);
-  const selectable = items.filter((item) => item.status !== 'FAILED');
+  const selectable = items.filter((item) => item.status !== 'FAILED' && item.matched);
   const allSelected =
     selectable.length > 0 && selectable.every((item) => selected.has(item.oldPath));
 
@@ -129,8 +129,9 @@ export function PreviewTable({
               <input
                 type="checkbox"
                 aria-label={`Rename ${item.oldName}`}
-                disabled={item.status === 'FAILED'}
-                checked={active && item.status !== 'FAILED'}
+                disabled={item.status === 'FAILED' || !item.matched}
+                title={item.matched ? undefined : 'Edit the name first — unmatched rows are never renamed'}
+                checked={active && item.status !== 'FAILED' && item.matched}
                 onChange={() => onToggle(item.oldPath)}
                 className="mt-1 h-3.5 w-3.5 accent-emerald-500 disabled:opacity-40"
               />

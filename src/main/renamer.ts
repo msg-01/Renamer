@@ -36,6 +36,21 @@ function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+/**
+ * Given the renames that succeeded (old path -> new name), returns where a
+ * path now lives.
+ *
+ * Needed because renaming a parent moves its children: after
+ * `Series 1_aaaaaa` becomes `Series 1`, the journal's old path for the child
+ * `...\Series 1_aaaaaa\Chapter 1_bbbbbb` is stale. Resolving the ancestor
+ * chain gives the real current location, which is what undo must target.
+ */
+function resolveRenamedPath(target: string, renamed: Map<string, string>): string {
+  const newName = renamed.get(target.toLowerCase());
+  if (newName === undefined) return target;
+  return path.join(resolveRenamedPath(path.dirname(target), renamed), newName);
+}
+
 interface Affix {
   prefix: string;
   suffix: string;
@@ -431,17 +446,21 @@ export class Renamer {
     const rows = await this.readJournal(logPath);
     const succeeded = rows.filter((r) => r.status === 'OK');
 
-    const reversed: RenameItem[] = succeeded.map((r) => {
-      const parent = path.dirname(r.oldPath);
-      return {
-        oldPath: path.join(parent, r.newName),
-        oldName: r.newName,
-        newName: r.oldName,
-        type: r.type,
-        status: 'PENDING',
-        matched: true,
-      };
-    });
+    // old path -> new name, for every row that actually moved.
+    const renamed = new Map<string, string>();
+    for (const row of succeeded) {
+      renamed.set(row.oldPath.toLowerCase(), row.newName);
+    }
+
+    const reversed: RenameItem[] = succeeded.map((r) => ({
+      // Where the item actually is now — its ancestors may have moved too.
+      oldPath: resolveRenamedPath(r.oldPath, renamed),
+      oldName: r.newName,
+      newName: r.oldName,
+      type: r.type,
+      status: 'PENDING',
+      matched: true,
+    }));
 
     const outcome = await this.performRenames(reversed);
     const logDir = path.dirname(logPath);
@@ -535,6 +554,13 @@ export class Renamer {
 
     const header =
       'Timestamp,Status,Type,Parent,OldName,NewName,OldFullPath,NewFullPath,Error\n';
+
+    // Where each row ended up, accounting for renamed ancestors.
+    const moved = new Map<string, string>();
+    for (const row of results) {
+      if (row.status === 'OK') moved.set(row.oldPath.toLowerCase(), row.newName);
+    }
+
     const rows = results
       .map((r) => {
         const parent = path.dirname(r.oldPath);
@@ -546,7 +572,7 @@ export class Renamer {
           r.oldName,
           r.newName,
           r.oldPath,
-          path.join(parent, r.newName),
+          resolveRenamedPath(r.oldPath, moved),
           r.error ?? '',
         ]
           .map((v) => `"${String(v).replace(/"/g, '""')}"`)
