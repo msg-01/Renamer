@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
+  ApplyProgress,
   ItemScope,
   RenameItem,
   RenameResult,
@@ -55,6 +56,7 @@ export default function App() {
   const [filter, setFilter] = useState('');
   const [tab, setTab] = useState<'workspace' | 'history'>('workspace');
   const [busy, setBusy] = useState<Busy>(null);
+  const [progress, setProgress] = useState<ApplyProgress | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [lastResult, setLastResult] = useState<RenameResult | null>(null);
   const [runs, setRuns] = useState<RunInfo[]>([]);
@@ -63,6 +65,8 @@ export default function App() {
   useEffect(() => {
     void window.renamer.getAppVersion().then(setVersion).catch(() => setVersion(''));
   }, []);
+
+  useEffect(() => window.renamer.onApplyProgress(setProgress), []);
 
   const runScan = useCallback(
     async (target: string, activePattern: string, activeScope: ItemScope) => {
@@ -204,6 +208,7 @@ export default function App() {
 
     setBusy('apply');
     setNotice(null);
+    setProgress({ done: 0, total: items.length, current: '' });
     try {
       const result = await window.renamer.apply({
         rootPath: scan.rootPath,
@@ -240,6 +245,7 @@ export default function App() {
       setNotice({ kind: 'error', text: cause instanceof Error ? cause.message : String(cause) });
     } finally {
       setBusy(null);
+      setProgress(null);
     }
   };
 
@@ -515,6 +521,40 @@ export default function App() {
                 )}
 
                 <div className="sticky bottom-0 flex flex-wrap items-center gap-3 rounded-xl border border-slate-800 bg-slate-900/95 px-3 py-2.5 backdrop-blur">
+                  {busy === 'apply' && progress && (
+                    <div className="w-full">
+                      <div className="mb-1 flex items-center justify-between gap-3 text-[10.5px] text-slate-400">
+                        <span className="truncate">
+                          {progress.done >= progress.total
+                            ? 'Verifying contents…'
+                            : progress.current
+                              ? `Renaming ${progress.current}`
+                              : 'Starting…'}
+                        </span>
+                        <span className="shrink-0 font-mono text-slate-500">
+                          {count(progress.done)} / {count(progress.total)}
+                        </span>
+                      </div>
+                      <div
+                        className="h-1 overflow-hidden rounded-full bg-slate-800"
+                        role="progressbar"
+                        aria-valuemin={0}
+                        aria-valuemax={progress.total}
+                        aria-valuenow={progress.done}
+                      >
+                        <div
+                          className="h-full rounded-full bg-emerald-500 transition-[width] duration-150"
+                          style={{
+                            width: `${
+                              progress.total === 0
+                                ? 0
+                                : Math.min(100, (progress.done / progress.total) * 100)
+                            }%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
                   <div className="text-[12px] text-slate-400">
                     <span className="font-semibold text-slate-100">{count(selected.size)}</span>{' '}
                     selected ·{' '}

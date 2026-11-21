@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, shell, type IpcMainInvokeEvent } from 'electron';
 import { promises as fs } from 'node:fs';
 import {
   basename,
@@ -143,6 +143,24 @@ async function listRuns(rootPath: string): Promise<RunInfo[]> {
   }
 
   return runs.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+}
+
+/**
+ * Streams rename progress to the invoking window, throttled so a 78k-item run
+ * cannot flood IPC. The final event is always sent.
+ */
+function onApplyProgress(event: IpcMainInvokeEvent) {
+  const target = event.sender;
+  let last = 0;
+
+  return (done: number, total: number, item: RenameItem) => {
+    const now = Date.now();
+    if (done !== total && now - last < 60) return;
+    last = now;
+
+    if (target.isDestroyed()) return;
+    target.send('fs:applyProgress', { done, total, current: item.newName });
+  };
 }
 
 /** A journal must live in a `_rename_logs` folder inside a scanned root. */
@@ -306,7 +324,7 @@ function registerIpc(): void {
     Renamer.generateSmartRuleFromExamples(examples ?? []),
   );
 
-  ipcMain.handle('fs:apply', async (_event, request: ApplyRequest): Promise<RenameResult> => {
+  ipcMain.handle('fs:apply', async (event, request: ApplyRequest): Promise<RenameResult> => {
     const failed = (error: string): RenameResult => ({
       success: false,
       renamedCount: 0,
@@ -354,7 +372,7 @@ function registerIpc(): void {
         }
       }
 
-      const result: RenameResult = await Renamer.applyRenames(items, rootPath, level);
+      const result: RenameResult = await Renamer.applyRenames(items, rootPath, level, onApplyProgress(event));
 
       if (level !== 'standard') {
         result.verification = await runVerification(pending, snapshots, level);

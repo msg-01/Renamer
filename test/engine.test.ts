@@ -379,6 +379,30 @@ async function main() {
   const leftovers = (await fs.readdir(crashLogs)).filter((f) => f.endsWith('.tmp'));
   check('atomic writes leave no temp files behind', leftovers, []);
 
+  console.log('\n=== 16. apply reports progress ===');
+
+  const progDir = await fs.mkdtemp(path.join(os.tmpdir(), 'renamer-progress-'));
+  for (let i = 1; i <= 5; i++) {
+    const hash = (0x100000 + i).toString(16).slice(-6);
+    await fs.mkdir(path.join(progDir, `Chapter ${i}_${hash}`));
+  }
+
+  const progItems = await Renamer.scan(progDir, { pattern: HASH_RULE, scope: 'folders' });
+  const seen: Array<{ done: number; total: number; name: string }> = [];
+
+  const progResult = await Renamer.applyRenames(progItems, progDir, 'standard', (done, total, item) => {
+    seen.push({ done, total, name: item.newName });
+  });
+
+  check('renamed all five', progResult.renamedCount, 5);
+  check('one progress event per item', seen.length, 5);
+  check('progress is monotonic', seen.map((s) => s.done), [1, 2, 3, 4, 5]);
+  check('total is the planned count', [...new Set(seen.map((s) => s.total))], [5]);
+  check('the last event is complete', seen.at(-1), { done: 5, total: 5, name: 'Chapter 5' });
+
+  const silent = await Renamer.scan(progDir, { pattern: HASH_RULE, scope: 'folders' });
+  check('a no-op run emits nothing', silent.filter((i) => i.status === 'PENDING').length, 0);
+
   console.log(`\n${failures === 0 ? 'ALL TESTS PASSED' : `${failures} TEST(S) FAILED`}`);
   process.exit(failures === 0 ? 0 : 1);
 }

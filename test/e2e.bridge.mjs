@@ -6,7 +6,7 @@
  *
  * Usage: launch the app with --remote-debugging-port=9222 first.
  */
-const PORT = 9222;
+const PORT = Number(process.env.RENAMER_CDP_PORT ?? 9222);
 const SANDBOX = process.env.RENAMER_SANDBOX;
 
 if (!SANDBOX) {
@@ -17,13 +17,17 @@ if (!SANDBOX) {
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function findTarget() {
-  for (let attempt = 0; attempt < 60; attempt++) {
+  for (let attempt = 0; attempt < 80; attempt++) {
     try {
       const response = await fetch(`http://127.0.0.1:${PORT}/json/list`);
       const targets = await response.json();
-      const page = targets.find(
+      const pages = targets.filter(
         (target) => target.type === 'page' && target.webSocketDebuggerUrl,
       );
+      // A portable build briefly exposes an about:blank page while it
+      // extracts. Prefer the real renderer; never attach to the placeholder.
+      const page =
+        pages.find((target) => !target.url.startsWith('about:')) ?? pages[0];
       if (page) return page;
     } catch {
       // Debugger not up yet.
@@ -31,6 +35,26 @@ async function findTarget() {
     await sleep(250);
   }
   throw new Error('No CDP page target appeared');
+}
+
+/**
+ * The page can navigate after we attach (portable extraction, reloads), which
+ * destroys the execution context. Poll until the preload bridge is live.
+ */
+async function waitForBridge(cdp) {
+  for (let attempt = 0; attempt < 80; attempt++) {
+    try {
+      const result = await cdp.send('Runtime.evaluate', {
+        expression: 'typeof window.renamer',
+        returnByValue: true,
+      });
+      if (result.result?.value === 'object') return;
+    } catch {
+      // Context destroyed mid-navigation; try again.
+    }
+    await sleep(250);
+  }
+  throw new Error('window.renamer never appeared');
 }
 
 function connect(url) {
@@ -79,6 +103,24 @@ async function evaluate(cdp, expression) {
   return result.result.value;
 }
 
+/**
+ * Progress events travel over a separate IPC channel from the invoke reply, so
+ * the final event can land just after the promise resolves. Poll instead of
+ * assuming ordering.
+ */
+async function waitForProgress(cdp, expectedDone, timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs;
+  let seen = [];
+
+  while (Date.now() < deadline) {
+    seen = await evaluate(cdp, 'window.__progress');
+    if (seen.at(-1)?.done === expectedDone) return seen;
+    await sleep(50);
+  }
+
+  return seen;
+}
+
 let failures = 0;
 const check = (name, actual, expected) => {
   const same = JSON.stringify(actual) === JSON.stringify(expected);
@@ -93,6 +135,7 @@ const check = (name, actual, expected) => {
 async function main() {
   const target = await findTarget();
   const cdp = await connect(target.webSocketDebuggerUrl);
+  await waitForBridge(cdp);
 
   const root = JSON.stringify(SANDBOX);
   const rule = JSON.stringify('^(?<base>.+)_[0-9a-f]{6}$');
@@ -120,6 +163,11 @@ async function main() {
   check('no existing targets', scan.existing.length, 0);
 
   console.log('\n=== apply through IPC, with verification ===');
+  await evaluate(
+    cdp,
+    `window.__progress = []; window.__offProgress = window.renamer.onApplyProgress((p) => window.__progress.push(p))`,
+  );
+
   const result = await evaluate(
     cdp,
     `window.renamer.apply({ rootPath: ${root}, items: ${JSON.stringify(
@@ -133,6 +181,13 @@ async function main() {
   check('verification ok', result.verification?.ok, true);
   check('verification problems', result.verification?.problems?.length, 0);
   check('journal written', typeof result.logPath, 'string');
+
+  const progress = await waitForProgress(cdp, 4);
+  check('progress streamed to the renderer', progress.length > 0, true);
+  check('progress reaches the total', progress.at(-1)?.done, 4);
+  check('progress total matches the batch', progress.at(-1)?.total, 4);
+  check('progress names the last item', typeof progress.at(-1)?.current, 'string');
+  await evaluate(cdp, 'window.__offProgress(); window.__progress = []');
 
   console.log('\n=== history + revert through IPC ===');
   const runs = await evaluate(cdp, `window.renamer.listRuns(${root})`);
@@ -186,6 +241,7 @@ async function main() {
   );
   check('nested revert', nestedRevert.renamedCount, 2);
   check('nested revert failed', nestedRevert.failedCount, 0);
+  check('unsubscribe stops the progress stream', await evaluate(cdp, 'window.__progress.length'), 0);
 
   cdp.close();
 

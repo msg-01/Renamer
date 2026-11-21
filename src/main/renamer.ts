@@ -116,6 +116,8 @@ function affixCandidates(current: string, desired: string): Affix[] {
   return out;
 }
 
+type ProgressFn = (done: number, total: number, item: RenameItem) => void;
+
 export class Renamer {
   /**
    * Recursively scans a directory for files and/or folders.
@@ -430,6 +432,7 @@ export class Renamer {
     items: RenameItem[],
     rootPath: string,
     verification: string,
+    onProgress?: ProgressFn,
   ): Promise<Omit<RenameResult, 'verification'>> {
     void verification;
     const plan = this.selectPending(items);
@@ -437,7 +440,7 @@ export class Renamer {
 
     await this.writeJournalFiles(logPath, undoPath, plan);
 
-    const outcome = await this.performRenames(items);
+    const outcome = await this.performRenames(items, onProgress);
     await this.writeJournalFiles(logPath, undoPath, outcome.results);
 
     return {
@@ -509,18 +512,28 @@ export class Renamer {
   }
 
   /** The rename loop itself: no journalling, so apply and revert can share it. */
-  private static async performRenames(items: RenameItem[]): Promise<{
+  private static async performRenames(
+    items: RenameItem[],
+    onProgress?: ProgressFn,
+  ): Promise<{
     results: RenameItem[];
     ok: number;
     failed: number;
     skipped: number;
   }> {
     const sorted = this.selectPending(items);
+    const total = sorted.length;
 
     const results: RenameItem[] = [];
     let ok = 0;
     let fail = 0;
     let skipped = items.length - sorted.length;
+    let done = 0;
+
+    const emit = (item: RenameItem) => {
+      done++;
+      onProgress?.(done, total, item);
+    };
 
     for (const item of sorted) {
       const parent = path.dirname(item.oldPath);
@@ -531,6 +544,7 @@ export class Renamer {
         if (problem) {
           results.push({ ...item, status: 'FAILED', error: problem });
           fail++;
+          emit(item);
           continue;
         }
 
@@ -539,6 +553,7 @@ export class Renamer {
         if (current.isSymbolicLink()) {
           results.push({ ...item, status: 'SKIPPED', error: 'Became a symlink' });
           skipped++;
+          emit(item);
           continue;
         }
 
@@ -547,6 +562,7 @@ export class Renamer {
         if (!caseOnly && (await exists(targetPath))) {
           results.push({ ...item, status: 'SKIPPED', error: 'Target already exists' });
           skipped++;
+          emit(item);
           continue;
         }
 
@@ -572,6 +588,8 @@ export class Renamer {
         results.push({ ...item, status: 'FAILED', error: (err as Error).message });
         fail++;
       }
+
+      emit(item);
     }
 
     return { results, ok, failed: fail, skipped };

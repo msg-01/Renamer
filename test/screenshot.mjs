@@ -69,6 +69,8 @@ if (prelude) {
   });
   if (result.exceptionDetails) {
     console.error('prelude threw:', result.exceptionDetails.exception?.description);
+  } else if (result.result?.value !== undefined) {
+    console.log('prelude =>', JSON.stringify(result.result.value));
   }
 }
 

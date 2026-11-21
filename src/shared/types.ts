@@ -103,6 +103,16 @@ export interface RevertRequest {
   logPath: string;
 }
 
+/** Live progress for a running apply, streamed over the bridge. */
+export interface ApplyProgress {
+  /** Items finished so far. */
+  done: number;
+  /** Items this run will touch. */
+  total: number;
+  /** The item just processed, so the UI can say what it is doing. */
+  current: string;
+}
+
 /**
  * The complete surface the renderer is allowed to touch. Everything else -
  * Node, Electron, the filesystem - stays in the main process.
@@ -114,6 +124,11 @@ export interface RenamerApi {
   generateRule(request: SmartRuleRequest): Promise<string | null>;
   generateRuleFromExamples(examples: SmartRuleRequest[]): Promise<string | null>;
   apply(request: ApplyRequest): Promise<RenameResult>;
+  /**
+   * Subscribes to apply progress. Returns an unsubscribe function.
+   * Progress is throttled in main; the final event always arrives.
+   */
+  onApplyProgress(handler: (progress: ApplyProgress) => void): () => void;
   listRuns(rootPath: string): Promise<RunInfo[]>;
   /** Rows of one journal, for previewing a revert before running it. */
   readRun(request: RevertRequest): Promise<RenameItem[]>;
