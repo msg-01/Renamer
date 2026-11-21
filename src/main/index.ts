@@ -114,6 +114,7 @@ async function listRuns(rootPath: string): Promise<RunInfo[]> {
 
       let renamedCount = 0;
       let failedCount = 0;
+      let pendingCount = 0;
       let timestamp = '';
 
       for (const row of rows) {
@@ -123,6 +124,7 @@ async function listRuns(rootPath: string): Promise<RunInfo[]> {
         if (!timestamp) timestamp = match[1];
         if (match[2] === 'OK') renamedCount++;
         if (match[2] === 'FAILED') failedCount++;
+        if (match[2] === 'PENDING') pendingCount++;
       }
 
       const undoFile = file.replace(/^renames-/, 'undo-').replace(/\.csv$/i, '.ps1');
@@ -134,6 +136,7 @@ async function listRuns(rootPath: string): Promise<RunInfo[]> {
         timestamp: timestamp || file.replace(/^renames-/, '').replace(/\.csv$/i, ''),
         renamedCount,
         failedCount,
+        pendingCount,
         itemCount: rows.length,
       });
     }

@@ -49,6 +49,24 @@ async function exists(target: string): Promise<boolean> {
 }
 
 /**
+ * Writes a file so a crash cannot leave it half-written: the bytes go to a
+ * sibling temp file first, then replace the target in one rename.
+ *
+ * The journal is the only undo record that exists, so a truncated one is the
+ * difference between a recoverable run and a lost one.
+ */
+async function writeFileAtomic(target: string, content: string): Promise<void> {
+  const temp = `${target}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    await fs.writeFile(temp, content, 'utf8');
+    await fs.rename(temp, target);
+  } catch (err) {
+    await fs.rm(temp, { force: true }).catch(() => undefined);
+    throw err;
+  }
+}
+
+/**
  * Everything Windows will reject, silently alter, or refuse to create.
  * Used by scan and again by apply, because the renderer can edit names.
  */
@@ -459,10 +477,8 @@ export class Renamer {
       const currentPath = resolveRenamedPath(row.oldPath, renamed);
 
       if (row.status === 'PENDING') {
-        const landed =
-          path.basename(currentPath).toLowerCase() === row.newName.toLowerCase() &&
-          (await exists(currentPath));
-        if (!landed) continue;
+        // Planned but unconfirmed: only touch it if it is demonstrably there.
+        if (!(await exists(currentPath))) continue;
       }
 
       reversed.push({
@@ -620,7 +636,7 @@ export class Renamer {
       )
       .join('\n');
 
-    await fs.writeFile(logPath, `${header}${body}\n`, 'utf8');
+    await writeFileAtomic(logPath, `${header}${body}\n`);
 
     const psCsv = logPath.replace(/\\/g, '\\\\').replace(/'/g, "''");
     const undoContent = `# Auto-generated undo script - reverts one Renamer run.
@@ -650,7 +666,7 @@ foreach ($r in $rows) {
     }
 }
 Write-Host "Reverted $done, failed $failed."`;
-    await fs.writeFile(undoPath, undoContent, 'utf8');
+    await writeFileAtomic(undoPath, undoContent);
   }
 
   /** Parses a Renamer CSV journal back into items (used by the Undo browser). */

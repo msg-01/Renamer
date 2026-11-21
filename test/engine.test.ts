@@ -322,6 +322,63 @@ async function main() {
   check('apply refuses the edited name too', sneaky.renamedCount, 0);
   check('apply counts it failed', sneaky.failedCount, 1);
 
+  console.log('\n=== 15. crash-leftover journal is recoverable ===');
+
+  // Simulate dying after the intent write: one row actually landed, one did not.
+  const crashDir = await fs.mkdtemp(path.join(os.tmpdir(), 'renamer-crash-'));
+  const crashLogs = path.join(crashDir, '_rename_logs');
+  await fs.mkdir(crashLogs, { recursive: true });
+  await fs.mkdir(path.join(crashDir, 'Chapter 1'));
+  await fs.mkdir(path.join(crashDir, 'Chapter 2_bbbbbb'));
+
+  const csvRow = (status: string, oldName: string, newName: string) =>
+    [
+      new Date().toISOString(),
+      status,
+      'directory',
+      crashDir,
+      oldName,
+      newName,
+      path.join(crashDir, oldName),
+      path.join(crashDir, newName),
+      '',
+    ]
+      .map((v) => `"${v.replace(/"/g, '""')}"`)
+      .join(',');
+
+  const crashLog = path.join(crashLogs, 'renames-crash.csv');
+  await fs.writeFile(
+    crashLog,
+    [
+      'Timestamp,Status,Type,Parent,OldName,NewName,OldFullPath,NewFullPath,Error',
+      csvRow('PENDING', 'Chapter 1_aaaaaa', 'Chapter 1'),
+      csvRow('PENDING', 'Chapter 2_bbbbbb', 'Chapter 2'),
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+
+  const crashRows = await Renamer.readJournal(crashLog);
+  check('journal keeps the PENDING status', crashRows.map((r) => r.status), ['PENDING', 'PENDING']);
+
+  const crashRevert = await Renamer.revertJournal(crashLog);
+  check('only the landed interrupted row is recovered', crashRevert.renamedCount, 1);
+  check('the unlanded row is skipped, not guessed', crashRevert.failedCount, 0);
+  check('landed row is back at its original name', await exists(path.join(crashDir, 'Chapter 1_aaaaaa')), true);
+  check(
+    'unlanded row was left exactly where it was',
+    await exists(path.join(crashDir, 'Chapter 2_bbbbbb')),
+    true,
+  );
+  check(
+    'no planned name was invented',
+    await exists(path.join(crashDir, 'Chapter 2')),
+    false,
+  );
+
+  const leftovers = (await fs.readdir(crashLogs)).filter((f) => f.endsWith('.tmp'));
+  check('atomic writes leave no temp files behind', leftovers, []);
+
   console.log(`\n${failures === 0 ? 'ALL TESTS PASSED' : `${failures} TEST(S) FAILED`}`);
   process.exit(failures === 0 ? 0 : 1);
 }

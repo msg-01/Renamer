@@ -90,6 +90,12 @@ export interface RunInfo {
   timestamp: string;
   renamedCount: number;
   failedCount: number;
+  /**
+   * Rows the run planned but never confirmed - a crash between the intent
+   * journal and the final one. They are still recoverable, so the UI must not
+   * hide the run just because nothing was confirmed.
+   */
+  pendingCount: number;
   itemCount: number;
 }
 
