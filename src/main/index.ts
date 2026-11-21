@@ -1,16 +1,180 @@
-import { app, BrowserWindow, ipcMain, shell } from 'electron'
-import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { promises as fs } from 'node:fs';
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  parse,
+  relative,
+  resolve,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Renamer } from './renamer';
+import { Verifier, type ItemSnapshot } from './verifier';
+import type {
+  ApplyRequest,
+  ItemScope,
+  RenameItem,
+  RenameResult,
+  RevertRequest,
+  RunInfo,
+  ScanRequest,
+  ScanResult,
+  VerificationReport,
+} from '../shared/types';
 
-const isDev = !app.isPackaged
-const currentDir = fileURLToPath(new URL('.', import.meta.url))
+const isDev = !app.isPackaged;
+const currentDir = fileURLToPath(new URL('.', import.meta.url));
+
+/**
+ * Folders the user has explicitly scanned this session.
+ *
+ * The renderer is treated as untrusted: it may only rename paths that live
+ * inside a folder main has already inspected. Without this, an XSS in the UI
+ * could ask main to rename anything the user can reach.
+ */
+const approvedRoots = new Set<string>();
+
+const errorMessage = (cause: unknown): string =>
+  cause instanceof Error ? cause.message : String(cause);
+
+/** Absolute, no trailing separator (except a bare drive root like `C:\`). */
+function normalizeDir(input: string): string {
+  const abs = resolve(input);
+  return abs === parse(abs).root ? abs : abs.replace(/[\\/]+$/, '');
+}
+
+function isInside(root: string, candidate: string): boolean {
+  const rel = relative(root, candidate);
+  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+}
+
+function isDriveRoot(target: string): boolean {
+  return parse(target).root === target;
+}
+
+async function exists(target: string): Promise<boolean> {
+  return fs.lstat(target).then(() => true).catch(() => false);
+}
+
+/** Every `_rename_logs` folder at or below root, without following junctions. */
+async function findLogDirs(root: string): Promise<string[]> {
+  const found: string[] = [];
+  const stack = [root];
+
+  while (stack.length > 0) {
+    const dir = stack.pop()!;
+
+    let entries;
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      if (entry.name === 'node_modules' || entry.name === '.git') continue;
+
+      const fullPath = join(dir, entry.name);
+      if (entry.name === '_rename_logs') {
+        found.push(fullPath);
+        continue;
+      }
+      stack.push(fullPath);
+    }
+  }
+
+  return found;
+}
+
+async function listRuns(rootPath: string): Promise<RunInfo[]> {
+  const logDirs = await findLogDirs(rootPath);
+  const runs: RunInfo[] = [];
+
+  for (const logDir of logDirs) {
+    let files: string[];
+    try {
+      files = await fs.readdir(logDir);
+    } catch {
+      continue;
+    }
+
+    for (const file of files) {
+      if (!/^renames-.*\.csv$/i.test(file)) continue;
+
+      const logPath = join(logDir, file);
+      const text = await fs.readFile(logPath, 'utf8').catch(() => '');
+
+      const rows = text
+        .split(/\r?\n/)
+        .slice(1)
+        .filter((line) => line.trim().length > 0);
+
+      let renamedCount = 0;
+      let failedCount = 0;
+      let timestamp = '';
+
+      for (const row of rows) {
+        // Row shape: "Timestamp","Status","Type",...
+        const match = /^"([^"]*)","([^"]*)"/.exec(row);
+        if (!match) continue;
+        if (!timestamp) timestamp = match[1];
+        if (match[2] === 'OK') renamedCount++;
+        if (match[2] === 'FAILED') failedCount++;
+      }
+
+      const undoFile = file.replace(/^renames-/, 'undo-').replace(/\.csv$/i, '.ps1');
+      const undoPath = join(logDir, undoFile);
+
+      runs.push({
+        logPath,
+        undoPath: (await exists(undoPath)) ? undoPath : undefined,
+        timestamp: timestamp || file.replace(/^renames-/, '').replace(/\.csv$/i, ''),
+        renamedCount,
+        failedCount,
+        itemCount: rows.length,
+      });
+    }
+  }
+
+  return runs.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+}
+
+async function runVerification(
+  pending: RenameItem[],
+  snapshots: Map<string, ItemSnapshot>,
+  level: 'verification' | 'deep',
+): Promise<VerificationReport> {
+  const problems: string[] = [];
+  let checked = 0;
+
+  for (const item of pending) {
+    const snapshot = snapshots.get(item.oldPath);
+    if (!snapshot) continue;
+
+    const target = join(dirname(item.oldPath), item.newName);
+
+    if (!(await exists(target))) {
+      problems.push(`missing after rename: ${item.newName}`);
+      continue;
+    }
+
+    const itemProblems = await Verifier.verify(target, item.type, snapshot, level);
+    problems.push(...itemProblems.map((p) => `${item.newName}: ${p}`));
+    checked++;
+  }
+
+  return Verifier.report(level, checked, problems);
+}
 
 function createWindow(): void {
   const mainWindow = new BrowserWindow({
-    width: 1100,
-    height: 760,
-    minWidth: 720,
-    minHeight: 520,
+    width: 1180,
+    height: 800,
+    minWidth: 860,
+    minHeight: 600,
     show: false,
     autoHideMenuBar: true,
     title: 'Renamer',
@@ -19,44 +183,195 @@ function createWindow(): void {
       preload: join(currentDir, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false
-    }
-  })
+      sandbox: false,
+    },
+  });
 
   mainWindow.on('ready-to-show', () => {
-    mainWindow.show()
-  })
+    mainWindow.show();
+  });
 
   // Keep external links out of the app; hand them to the OS browser.
   mainWindow.webContents.setWindowOpenHandler((details) => {
-    void shell.openExternal(details.url)
-    return { action: 'deny' }
-  })
+    void shell.openExternal(details.url);
+    return { action: 'deny' };
+  });
 
   if (isDev && process.env['ELECTRON_RENDERER_URL']) {
-    void mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
+    void mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL']);
   } else {
-    void mainWindow.loadFile(join(currentDir, '../renderer/index.html'))
+    void mainWindow.loadFile(join(currentDir, '../renderer/index.html'));
   }
 }
 
+function registerIpc(): void {
+  ipcMain.handle('app:getVersion', () => app.getVersion());
+
+  ipcMain.handle('dialog:pickFolder', async (): Promise<string | null> => {
+    const result = await dialog.showOpenDialog({
+      title: 'Choose a folder to rename inside',
+      properties: ['openDirectory'],
+    });
+    if (result.canceled || result.filePaths.length === 0) return null;
+    return result.filePaths[0];
+  });
+
+  ipcMain.handle('fs:scan', async (_event, request: ScanRequest): Promise<ScanResult> => {
+    const empty = (error: string): ScanResult => ({
+      rootPath: request?.rootPath ?? '',
+      items: [],
+      collisions: [],
+      existing: [],
+      error,
+    });
+
+    try {
+      if (!request?.rootPath) return empty('No folder selected.');
+      if (!isAbsolute(request.rootPath)) return empty('Folder path must be absolute.');
+
+      const rootPath = normalizeDir(request.rootPath);
+      if (isDriveRoot(rootPath) && !request.allowRootDrive) {
+        return empty(
+          'Refusing to scan an entire drive. Tick "scan drive root" if that is really what you want.',
+        );
+      }
+
+      const stat = await fs.stat(rootPath).catch(() => null);
+      if (!stat?.isDirectory()) return empty(`Not a folder: ${rootPath}`);
+
+      const scope: ItemScope = request.scope ?? 'folders';
+      const items = await Renamer.scan(rootPath, { pattern: request.pattern, scope });
+
+      const { collisions } = Renamer.checkCollisions(items);
+      const existing = await Renamer.findExistingTargets(items);
+
+      approvedRoots.add(rootPath.toLowerCase());
+
+      return { rootPath, items, collisions, existing };
+    } catch (cause) {
+      return empty(errorMessage(cause));
+    }
+  });
+
+  ipcMain.handle('rule:generate', (_event, request: { current: string; desired: string }) =>
+    Renamer.generateSmartRule(request),
+  );
+
+  ipcMain.handle('rule:generateFromExamples', (_event, examples: Array<{ current: string; desired: string }>) =>
+    Renamer.generateSmartRuleFromExamples(examples ?? []),
+  );
+
+  ipcMain.handle('fs:apply', async (_event, request: ApplyRequest): Promise<RenameResult> => {
+    const failed = (error: string): RenameResult => ({
+      success: false,
+      renamedCount: 0,
+      failedCount: 0,
+      skippedCount: 0,
+      error,
+    });
+
+    try {
+      if (!request?.rootPath) return failed('No folder selected.');
+
+      const rootPath = normalizeDir(request.rootPath);
+      if (!approvedRoots.has(rootPath.toLowerCase())) {
+        return failed('Scan this folder before applying changes.');
+      }
+
+      const items = request.items ?? [];
+      const roots = [...approvedRoots];
+
+      for (const item of items) {
+        if (!isAbsolute(item.oldPath)) return failed(`Not an absolute path: ${item.oldPath}`);
+        if (!roots.some((root) => isInside(root, normalizeDir(item.oldPath)))) {
+          return failed(`Refusing to touch a path outside the scanned folder: ${item.oldPath}`);
+        }
+        if (basename(item.newName) !== item.newName || /[\\/]/.test(item.newName)) {
+          return failed(`Invalid new name: ${item.newName}`);
+        }
+      }
+
+      const level = request.verificationLevel ?? 'standard';
+      const pending = items.filter((i) => i.status === 'PENDING' && i.matched);
+
+      // Snapshot before touching anything, so verification has something to
+      // compare against. Deep hashes every file; verification only stats them.
+      const snapshots = new Map<string, ItemSnapshot>();
+      if (level !== 'standard') {
+        for (const item of pending) {
+          snapshots.set(item.oldPath, await Verifier.snapshot(item.oldPath, item.type, level));
+        }
+      }
+
+      const result: RenameResult = await Renamer.applyRenames(items, rootPath, level);
+
+      if (level !== 'standard') {
+        result.verification = await runVerification(pending, snapshots, level);
+        if (!result.verification.ok) result.success = false;
+      }
+
+      return result;
+    } catch (cause) {
+      return failed(errorMessage(cause));
+    }
+  });
+
+  ipcMain.handle('fs:listRuns', async (_event, rootPath: string): Promise<RunInfo[]> => {
+    if (!rootPath || !isAbsolute(rootPath)) return [];
+    const root = normalizeDir(rootPath);
+    approvedRoots.add(root.toLowerCase());
+    return listRuns(root);
+  });
+
+  ipcMain.handle('fs:revert', async (_event, request: RevertRequest): Promise<RenameResult> => {
+    const failed = (error: string): RenameResult => ({
+      success: false,
+      renamedCount: 0,
+      failedCount: 0,
+      skippedCount: 0,
+      error,
+    });
+
+    try {
+      if (!request?.logPath) return failed('No run selected.');
+      const logPath = normalizeDir(request.logPath);
+      const logDir = dirname(logPath);
+
+      if (basename(logDir).toLowerCase() !== '_rename_logs') {
+        return failed('That file is not a Renamer journal.');
+      }
+      if (![...approvedRoots].some((root) => isInside(root, logDir))) {
+        return failed('That journal is outside the folders you have opened this session.');
+      }
+      if (!(await exists(logPath))) return failed(`Journal not found: ${logPath}`);
+
+      return await Renamer.revertJournal(logPath);
+    } catch (cause) {
+      return failed(errorMessage(cause));
+    }
+  });
+
+  ipcMain.handle('shell:reveal', (_event, targetPath: string) => {
+    if (typeof targetPath === 'string' && isAbsolute(targetPath)) {
+      shell.showItemInFolder(targetPath);
+    }
+  });
+}
+
 app.whenReady().then(() => {
-  app.setName('Renamer')
-  createWindow()
+  app.setName('Renamer');
+  registerIpc();
+  createWindow();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow()
+      createWindow();
     }
-  })
-})
+  });
+});
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
-    app.quit()
+    app.quit();
   }
-})
-
-// Example IPC handler: proves the main/renderer boundary is wired up.
-// Real filesystem operations (scan, preview, rename, undo) will be added here.
-ipcMain.handle('app:getVersion', () => app.getVersion())
+});

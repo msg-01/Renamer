@@ -24,3 +24,6 @@ Thumbs.db
 
 # TypeScript
 *.tsbuildinfo
+
+# Design canvas bundle (the extracted files are committed instead)
+*Master Design Canvas/*.zip

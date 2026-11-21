@@ -1,18 +1,114 @@
+export type RenameStatus = 'PENDING' | 'OK' | 'SKIPPED' | 'FAILED';
+export type ItemType = 'file' | 'directory';
+
 /**
- * Contract shared between the Electron main process and the renderer.
- *
- * The renderer may ONLY call methods listed here. All filesystem work belongs
- * in the main process (see src/main/index.ts) and is reached through this
- * narrow, typed bridge exposed by src/preload/index.ts.
+ * What kinds of items a scan should consider for renaming.
+ * - 'files'   : files only (directories are still traversed, but never renamed)
+ * - 'folders' : directories only (files are ignored entirely)
+ * - 'both'    : files and directories
  */
-export interface RenamerApi {
-  /** Returns the application version reported by Electron. */
-  getAppVersion(): Promise<string>
+export type ItemScope = 'files' | 'folders' | 'both';
+
+/**
+ * How hard the app works to prove a run did no harm.
+ * - 'standard'     : rename, write the journal. Fast.
+ * - 'verification' : also confirm every target exists with the same size.
+ * - 'deep'         : also MD5 every file before and after. Slow, highest trust.
+ */
+export type VerificationLevel = 'standard' | 'verification' | 'deep';
+
+export interface RenameItem {
+  oldPath: string;
+  oldName: string;
+  newName: string;
+  type: ItemType;
+  status: RenameStatus;
+  /**
+   * False when the pattern did not match this item.
+   *
+   * Outliers are deliberately kept in the result (never silently dropped) so
+   * the UI can surface them: Bucket mode lists them under "Needs Attention",
+   * Inline mode highlights them red in the main table. They are never renamed
+   * unless the user edits them.
+   */
+  matched: boolean;
+  error?: string;
 }
 
-declare global {
-  interface Window {
-    /** Secure bridge to main-process capabilities. */
-    renamer: RenamerApi
-  }
+export interface VerificationReport {
+  level: VerificationLevel;
+  checked: number;
+  problems: string[];
+  ok: boolean;
+}
+
+export interface RenameResult {
+  success: boolean;
+  renamedCount: number;
+  failedCount: number;
+  skippedCount: number;
+  logPath?: string;
+  undoPath?: string;
+  verification?: VerificationReport;
+  error?: string;
+}
+
+export interface SmartRuleRequest {
+  current: string;
+  desired: string;
+}
+
+export interface ScanRequest {
+  rootPath: string;
+  pattern?: string;
+  scope: ItemScope;
+  /** Required to scan a bare drive root such as C:\. */
+  allowRootDrive?: boolean;
+}
+
+export interface ScanResult {
+  rootPath: string;
+  items: RenameItem[];
+  /** Two items in the same parent mapping to one name. */
+  collisions: RenameItem[];
+  /** Targets that already exist on disk and are not being renamed away. */
+  existing: RenameItem[];
+  error?: string;
+}
+
+export interface ApplyRequest {
+  rootPath: string;
+  items: RenameItem[];
+  verificationLevel: VerificationLevel;
+}
+
+/** One past run, read back from the CSV journals. */
+export interface RunInfo {
+  logPath: string;
+  undoPath?: string;
+  /** ISO timestamp taken from the journal rows. */
+  timestamp: string;
+  renamedCount: number;
+  failedCount: number;
+  itemCount: number;
+}
+
+export interface RevertRequest {
+  logPath: string;
+}
+
+/**
+ * The complete surface the renderer is allowed to touch. Everything else -
+ * Node, Electron, the filesystem - stays in the main process.
+ */
+export interface RenamerApi {
+  getAppVersion(): Promise<string>;
+  pickFolder(): Promise<string | null>;
+  scan(request: ScanRequest): Promise<ScanResult>;
+  generateRule(request: SmartRuleRequest): Promise<string | null>;
+  generateRuleFromExamples(examples: SmartRuleRequest[]): Promise<string | null>;
+  apply(request: ApplyRequest): Promise<RenameResult>;
+  listRuns(rootPath: string): Promise<RunInfo[]>;
+  revert(request: RevertRequest): Promise<RenameResult>;
+  revealPath(targetPath: string): Promise<void>;
 }

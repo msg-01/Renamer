@@ -1,0 +1,218 @@
+import { promises as fs } from 'fs';
+import path from 'path';
+import os from 'os';
+import assert from 'assert';
+import { Renamer } from '../src/main/renamer.ts';
+
+const HASH_RULE = '^(?<base>.+)_[0-9a-f]{6}$';
+
+async function makeSandbox(tag: string): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), `renamer-${tag}-`));
+
+  // Folders the downloader created, with hash suffixes.
+  for (const d of ['Chapter 1_bb5ec6', 'Chapter 2_6ea5c9']) {
+    await fs.mkdir(path.join(dir, d), { recursive: true });
+  }
+
+  // Titles that must NEVER be renamed. The naive rule `_.*$` would eat these.
+  for (const d of [
+    'For Sale_ Fallen Lady',
+    'For Sale_ Fallen Lady, Never Used',
+    'Is This The Way that You Do It_',
+  ]) {
+    await fs.mkdir(path.join(dir, d), { recursive: true });
+  }
+
+  // Files with hash suffixes, in several extensions.
+  await fs.writeFile(path.join(dir, 'photo_abc123.jpg'), 'jpg');
+  await fs.writeFile(path.join(dir, 'Chapter 3_def456.png'), 'png');
+  await fs.writeFile(path.join(dir, 'normal.txt'), 'plain');
+
+  // A nested folder proves traversal is independent of rename scope.
+  const deep = path.join(dir, 'nested', 'Chapter 9_aa11bb');
+  await fs.mkdir(deep, { recursive: true });
+  await fs.writeFile(path.join(deep, 'deep_cc22dd.jpg'), 'deep');
+
+  return dir;
+}
+
+let failures = 0;
+const check = (name: string, actual: unknown, expected: unknown) => {
+  try {
+    assert.deepStrictEqual(actual, expected);
+    console.log(`  PASS  ${name}`);
+  } catch {
+    console.log(
+      `  FAIL  ${name}\n        expected ${JSON.stringify(expected)}\n        actual   ${JSON.stringify(actual)}`,
+    );
+    failures++;
+  }
+};
+
+async function main() {
+  console.log('\n=== 1. Smart rule generation ===');
+
+  const rule = (current: string, desired: string) => {
+    const p = Renamer.generateSmartRule({ current, desired });
+    return p ? new RegExp(p) : null;
+  };
+
+  check('hash rule inferred from folder', rule('Chapter 1_bb5ec6', 'Chapter 1')?.source, HASH_RULE);
+  check('hash rule inferred from a FILE example', rule('photo_abc123.jpg', 'photo.jpg')?.source, HASH_RULE);
+  check('numeric prefix rule', rule('01 - Title', 'Title')?.source, '^(?:\\d+[_.\\s-]+)(?<base>.+)$');
+  check('ambiguous example returns null', rule('abc', 'xyz'), null);
+  check('same name returns null', rule('Chapter 1', 'Chapter 1'), null);
+
+  console.log('\n=== 2. Multi-example rule (the "give me 3 examples" flow) ===');
+
+  const multi = (pairs: Array<[string, string]>) =>
+    Renamer.generateSmartRuleFromExamples(pairs.map(([current, desired]) => ({ current, desired })));
+
+  check(
+    'three hash examples agree',
+    multi([
+      ['Chapter 1_bb5ec6', 'Chapter 1'],
+      ['Chapter 2_6ea5c9', 'Chapter 2'],
+      ['Chapter 10_aa11bb', 'Chapter 10'],
+    ]),
+    HASH_RULE,
+  );
+
+  check(
+    'common-affix fallback',
+    multi([
+      ['[Alpha]', 'Alpha'],
+      ['[Beta]', 'Beta'],
+    ]),
+    '^\\[(?<base>.+?)\\]$',
+  );
+
+  check(
+    'inconsistent examples return null',
+    multi([
+      ['abc_123456', 'xyz'],
+      ['def', 'uvw'],
+    ]),
+    null,
+  );
+
+  console.log('\n=== 3. scope = folders (files untouched) ===');
+
+  let dir = await makeSandbox('folders');
+  let items = await Renamer.scan(dir, { pattern: HASH_RULE, scope: 'folders' });
+  const folders = items.map((i) => i.oldName);
+
+  check('found only directories', items.every((i) => i.type === 'directory'), true);
+  check('all folders surfaced (matched + outliers)', items.length, 7);
+  check('matched folders', items.filter((i) => i.matched).length, 3);
+  check('outliers surfaced, not dropped', items.filter((i) => !i.matched).length, 4);
+  check('nested folder found', folders.includes('Chapter 9_aa11bb'), true);
+  check('files excluded', folders.includes('photo_abc123.jpg'), false);
+
+  console.log('\n=== 4. Protected titles are never matched ===');
+
+  for (const title of [
+    'For Sale_ Fallen Lady',
+    'For Sale_ Fallen Lady, Never Used',
+    'Is This The Way that You Do It_',
+  ]) {
+    const item = items.find((i) => i.oldName === title);
+    check(`"${title}" surfaced`, item !== undefined, true);
+    check(`"${title}" not matched`, item?.matched, false);
+    check(`"${title}" keeps its name`, item?.newName, title);
+    check(`"${title}" not scheduled`, item?.status, 'SKIPPED');
+  }
+
+  console.log('\n=== 5. scope = files (folders untouched) ===');
+
+  dir = await makeSandbox('files');
+  items = await Renamer.scan(dir, { pattern: HASH_RULE, scope: 'files' });
+  const files = items.map((i) => i.oldName);
+
+  check('found only files', items.every((i) => i.type === 'file'), true);
+  check('all files surfaced', items.length, 4);
+  check('matched files', items.filter((i) => i.matched).length, 3);
+  check('jpg matched', files.includes('photo_abc123.jpg'), true);
+  check('png matched', files.includes('Chapter 3_def456.png'), true);
+  check('clean file is an outlier', items.find((i) => i.oldName === 'normal.txt')?.matched, false);
+  check('file inside hash-named folder still found', files.includes('deep_cc22dd.jpg'), true);
+  check('folders excluded', files.includes('Chapter 1_bb5ec6'), false);
+  check('extension preserved', items.find((i) => i.oldName === 'photo_abc123.jpg')?.newName, 'photo.jpg');
+
+  console.log('\n=== 6. scope = both ===');
+
+  dir = await makeSandbox('both');
+  items = await Renamer.scan(dir, { pattern: HASH_RULE, scope: 'both' });
+  check('all items surfaced', items.length, 11);
+  check('matched', items.filter((i) => i.matched).length, 6);
+  check('types present', [...new Set(items.map((i) => i.type))].sort(), ['directory', 'file']);
+
+  console.log('\n=== 7. collision detection ===');
+
+  const at = path.join(dir, 'x');
+  const collisions = Renamer.checkCollisions([
+    { oldPath: at, newName: 'same', oldName: 'a', type: 'file', status: 'PENDING', matched: true },
+    { oldPath: at, newName: 'SAME', oldName: 'b', type: 'file', status: 'PENDING', matched: true },
+    { oldPath: at, newName: 'same', oldName: 'c', type: 'file', status: 'SKIPPED', matched: false },
+  ]).collisions;
+  check('case-insensitive collision detected', collisions.length, 1);
+  check('outliers cannot collide', collisions[0]?.oldName, 'b');
+
+  console.log('\n=== 8. pre-existing target check ===');
+
+  const guardDir = await fs.mkdtemp(path.join(os.tmpdir(), 'renamer-guard-'));
+  await fs.mkdir(path.join(guardDir, 'Chapter 4_aaaaaa'));
+  await fs.mkdir(path.join(guardDir, 'Chapter 4')); // target already there
+  const guardItems = await Renamer.scan(guardDir, { pattern: HASH_RULE, scope: 'folders' });
+  const existing = await Renamer.findExistingTargets(guardItems);
+  check('conflict with existing folder detected', existing.length, 1);
+  check('conflict names the right item', existing[0]?.oldName, 'Chapter 4_aaaaaa');
+
+  console.log('\n=== 9. apply + verification + outliers untouched ===');
+
+  const pending = items.filter((i) => i.status === 'PENDING');
+  check('pending count', pending.length, 6);
+
+  const result = await Renamer.applyRenames(items, dir, 'verification');
+  check('all pending renamed', result.renamedCount, 6);
+  check('none failed', result.failedCount, 0);
+  check('success', result.success, true);
+
+  const allNames = (await fs.readdir(dir, { recursive: true, withFileTypes: true })).map((e) => e.name);
+  check('no hash names remain', allNames.filter((n) => /_[0-9a-f]{6}(\.[a-z]+)?$/i.test(n)).length, 0);
+  check('protected title still present after apply', allNames.includes('For Sale_ Fallen Lady, Never Used'), true);
+  check('protected title 2 still present after apply', allNames.includes('Is This The Way that You Do It_'), true);
+
+  const photo = await fs.stat(path.join(dir, 'photo.jpg'));
+  check('renamed file kept its bytes', photo.size, 3);
+
+  console.log('\n=== 10. journal + undo script ===');
+
+  const log = await fs.readFile(result.logPath!, 'utf8');
+  const undo = await fs.readFile(result.undoPath!, 'utf8');
+  check('log has one row per renamed item', log.trim().split(/\r?\n/).length, 7);
+  check('undo reverts only OK rows', undo.includes("Where-Object { $_.Status -eq 'OK' }"), true);
+  check('undo restores children before parents', undo.includes('-Descending'), true);
+
+  const parsed = await Renamer.readJournal(result.logPath!);
+  check('journal round-trips', parsed.length, 6);
+  check('journal keeps old name', parsed.find((p) => p.newName === 'Chapter 1')?.oldName, 'Chapter 1_bb5ec6');
+
+  console.log('\n=== 11. case-only rename ===');
+
+  const caseDir = await fs.mkdtemp(path.join(os.tmpdir(), 'renamer-case-'));
+  await fs.mkdir(path.join(caseDir, 'chapter 5_aaaaaa'));
+  const caseItems = await Renamer.scan(caseDir, { pattern: HASH_RULE, scope: 'folders' });
+  caseItems[0].newName = 'Chapter 5';
+  const caseResult = await Renamer.applyRenames(caseItems, caseDir, 'standard');
+  check('case-only rename succeeded', caseResult.renamedCount, 1);
+  check('case-only rename applied', await fs.stat(path.join(caseDir, 'Chapter 5')).then(() => true), true);
+
+  console.log(`\n${failures === 0 ? 'ALL TESTS PASSED' : `${failures} TEST(S) FAILED`}`);
+  process.exit(failures === 0 ? 0 : 1);
+}
+
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});

@@ -1,12 +1,27 @@
-import { contextBridge, ipcRenderer } from 'electron'
-import type { RenamerApi } from '../shared/types'
+import { contextBridge, ipcRenderer } from 'electron';
+import type {
+  ApplyRequest,
+  RenamerApi,
+  RevertRequest,
+  ScanRequest,
+  SmartRuleRequest,
+} from '../shared/types';
 
 /**
  * The only API the renderer can see. Nothing from Node or Electron leaks
  * through: contextIsolation is on and nodeIntegration is off in main.
  */
 const api: RenamerApi = {
-  getAppVersion: () => ipcRenderer.invoke('app:getVersion')
-}
+  getAppVersion: () => ipcRenderer.invoke('app:getVersion'),
+  pickFolder: () => ipcRenderer.invoke('dialog:pickFolder'),
+  scan: (request: ScanRequest) => ipcRenderer.invoke('fs:scan', request),
+  generateRule: (request: SmartRuleRequest) => ipcRenderer.invoke('rule:generate', request),
+  generateRuleFromExamples: (examples: SmartRuleRequest[]) =>
+    ipcRenderer.invoke('rule:generateFromExamples', examples),
+  apply: (request: ApplyRequest) => ipcRenderer.invoke('fs:apply', request),
+  listRuns: (rootPath: string) => ipcRenderer.invoke('fs:listRuns', rootPath),
+  revert: (request: RevertRequest) => ipcRenderer.invoke('fs:revert', request),
+  revealPath: (targetPath: string) => ipcRenderer.invoke('shell:reveal', targetPath),
+};
 
-contextBridge.exposeInMainWorld('renamer', api)
+contextBridge.exposeInMainWorld('renamer', api);
