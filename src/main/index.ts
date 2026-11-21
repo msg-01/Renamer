@@ -10,7 +10,7 @@ import {
   resolve,
 } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Renamer } from './renamer';
+import { Renamer, describeNameProblem, resolveRenamedPath } from './renamer';
 import { Verifier, type ItemSnapshot } from './verifier';
 import type {
   ApplyRequest,
@@ -142,6 +142,18 @@ async function listRuns(rootPath: string): Promise<RunInfo[]> {
   return runs.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
 }
 
+/** A journal must live in a `_rename_logs` folder inside a scanned root. */
+function journalProblem(logPath: string): string | null {
+  const logDir = dirname(logPath);
+  if (basename(logDir).toLowerCase() !== '_rename_logs') {
+    return 'That file is not a Renamer journal.';
+  }
+  if (![...approvedRoots].some((root) => isInside(root, logDir))) {
+    return 'That journal is outside the folders you have opened this session.';
+  }
+  return null;
+}
+
 async function runVerification(
   pending: RenameItem[],
   snapshots: Map<string, ItemSnapshot>,
@@ -150,19 +162,49 @@ async function runVerification(
   const problems: string[] = [];
   let checked = 0;
 
+  // Where every planned item should be now, accounting for renamed ancestors.
+  const renamed = new Map<string, string>();
+  for (const item of pending) {
+    renamed.set(item.oldPath.toLowerCase(), item.newName);
+  }
+
   for (const item of pending) {
     const snapshot = snapshots.get(item.oldPath);
     if (!snapshot) continue;
 
-    const target = join(dirname(item.oldPath), item.newName);
+    const target = resolveRenamedPath(item.oldPath, renamed);
+
+    // A skipped item is still sitting at its old path: nothing to verify, and
+    // its planned target may be somebody else's file.
+    if (
+      item.oldPath.toLowerCase() !== target.toLowerCase() &&
+      (await exists(item.oldPath))
+    ) {
+      continue;
+    }
 
     if (!(await exists(target))) {
       problems.push(`missing after rename: ${item.newName}`);
       continue;
     }
 
-    const itemProblems = await Verifier.verify(target, item.type, snapshot, level);
-    problems.push(...itemProblems.map((p) => `${item.newName}: ${p}`));
+    // Descendants that were renamed change their relative keys. They are
+    // verified as their own items, so skip their subtrees here.
+    const movedChildren = pending
+      .filter((other) =>
+        other.oldPath.toLowerCase().startsWith(`${item.oldPath.toLowerCase()}\\`),
+      )
+      .map((other) => relative(item.oldPath, other.oldPath).split('\\').join('/'));
+
+    const itemProblems = await Verifier.verify(
+      target,
+      item.type,
+      snapshot,
+      level,
+      movedChildren,
+    );
+
+    problems.push(...itemProblems.map((problem) => `${item.newName}: ${problem}`));
     checked++;
   }
 
@@ -289,6 +331,12 @@ function registerIpc(): void {
         if (basename(item.newName) !== item.newName || /[\\/]/.test(item.newName)) {
           return failed(`Invalid new name: ${item.newName}`);
         }
+        // Names can be edited in the UI after the scan, so validate them again
+        // here rather than trusting the scan-time result.
+        if (item.status === 'PENDING' && item.matched) {
+          const problem = describeNameProblem(item.newName);
+          if (problem) return failed(`"${item.newName}" cannot be used: ${problem}`);
+        }
       }
 
       const level = request.verificationLevel ?? 'standard';
@@ -318,9 +366,8 @@ function registerIpc(): void {
 
   ipcMain.handle('fs:listRuns', async (_event, rootPath: string): Promise<RunInfo[]> => {
     if (!rootPath || !isAbsolute(rootPath)) return [];
-    const root = normalizeDir(rootPath);
-    approvedRoots.add(root.toLowerCase());
-    return listRuns(root);
+    // Deliberately does NOT grant apply rights: reading history is not a scan.
+    return listRuns(normalizeDir(rootPath));
   });
 
   ipcMain.handle('fs:revert', async (_event, request: RevertRequest): Promise<RenameResult> => {
@@ -335,19 +382,28 @@ function registerIpc(): void {
     try {
       if (!request?.logPath) return failed('No run selected.');
       const logPath = normalizeDir(request.logPath);
-      const logDir = dirname(logPath);
 
-      if (basename(logDir).toLowerCase() !== '_rename_logs') {
-        return failed('That file is not a Renamer journal.');
-      }
-      if (![...approvedRoots].some((root) => isInside(root, logDir))) {
-        return failed('That journal is outside the folders you have opened this session.');
-      }
+      const problem = journalProblem(logPath);
+      if (problem) return failed(problem);
       if (!(await exists(logPath))) return failed(`Journal not found: ${logPath}`);
 
       return await Renamer.revertJournal(logPath);
     } catch (cause) {
       return failed(errorMessage(cause));
+    }
+  });
+
+  ipcMain.handle('fs:readRun', async (_event, request: RevertRequest) => {
+    try {
+      if (!request?.logPath) return [];
+      const logPath = normalizeDir(request.logPath);
+
+      if (journalProblem(logPath)) return [];
+      if (!(await exists(logPath))) return [];
+
+      return await Renamer.readJournal(logPath);
+    } catch {
+      return [];
     }
   });
 

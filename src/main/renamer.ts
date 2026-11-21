@@ -17,6 +17,9 @@ const RESERVED_NAMES = new Set([
   'LPT1', 'LPT2', 'LPT3', 'LPT4', 'LPT5', 'LPT6', 'LPT7', 'LPT8', 'LPT9',
 ]);
 
+/** Folders we never enter or rename. */
+const SKIP_NAMES = new Set(['$RECYCLE.BIN', 'System Volume Information', '_rename_logs']);
+
 /** The downloader's hash suffix: `Chapter 1_bb5ec6`. */
 const HASH_SUFFIX = /^(?<base>.+)_[0-9a-f]{6}$/i;
 
@@ -24,6 +27,11 @@ interface PatternHit {
   base: string;
   /** True when the pattern matched the name without its extension. */
   viaStem: boolean;
+}
+
+interface Affix {
+  prefix: string;
+  suffix: string;
 }
 
 /** Splits `photo.jpg` into `{ stem: 'photo', ext: '.jpg' }`. */
@@ -36,24 +44,39 @@ function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-/**
- * Given the renames that succeeded (old path -> new name), returns where a
- * path now lives.
- *
- * Needed because renaming a parent moves its children: after
- * `Series 1_aaaaaa` becomes `Series 1`, the journal's old path for the child
- * `...\Series 1_aaaaaa\Chapter 1_bbbbbb` is stale. Resolving the ancestor
- * chain gives the real current location, which is what undo must target.
- */
-function resolveRenamedPath(target: string, renamed: Map<string, string>): string {
-  const newName = renamed.get(target.toLowerCase());
-  if (newName === undefined) return target;
-  return path.join(resolveRenamedPath(path.dirname(target), renamed), newName);
+async function exists(target: string): Promise<boolean> {
+  return fs.lstat(target).then(() => true).catch(() => false);
 }
 
-interface Affix {
-  prefix: string;
-  suffix: string;
+/**
+ * Everything Windows will reject, silently alter, or refuse to create.
+ * Used by scan and again by apply, because the renderer can edit names.
+ */
+export function describeNameProblem(name: string): string | null {
+  if (!name || !name.trim()) return 'Name is empty';
+  if (name === '.' || name === '..') return 'Invalid name';
+  if (ILLEGAL_NAME.test(name)) return 'Contains characters Windows forbids';
+  if (/[. ]$/.test(name)) return 'Windows trims trailing dots and spaces';
+  if (RESERVED_NAMES.has(splitExt(name).stem.toUpperCase())) return 'Reserved by Windows';
+  return null;
+}
+
+/**
+ * Given every successful rename (old path -> new name), returns where a path
+ * lives now.
+ *
+ * It always walks to the drive root, even through folders that were *not*
+ * renamed: `Series_aaaaaa/Extras/Chapter_1_bbbbbb` where only `Series_aaaaaa`
+ * and `Chapter_1_bbbbbb` matched still moves the child, because its ancestor
+ * moved. Stopping at the first unchanged segment leaves a stale path and makes
+ * undo target a file that is not there.
+ */
+export function resolveRenamedPath(target: string, renamed: Map<string, string>): string {
+  const parent = path.dirname(target);
+  if (parent === target) return target;
+
+  const newName = renamed.get(target.toLowerCase());
+  return path.join(resolveRenamedPath(parent, renamed), newName ?? path.basename(target));
 }
 
 /**
@@ -62,7 +85,7 @@ interface Affix {
  *
  * Affixes must sit *outside* the desired name. Taking the plain common prefix
  * and suffix of the inputs is wrong: `[Alpha]` and `[Beta]` share the trailing
- * "a]", which would cut a letter off the base name.
+ * "a]" — that would cut a letter off the base name.
  */
 function affixCandidates(current: string, desired: string): Affix[] {
   const out: Affix[] = [];
@@ -113,31 +136,24 @@ export class Renamer {
       for (const entry of entries) {
         const fullPath = path.join(current, entry.name);
 
-        // Never touch the recycle bin, system metadata, or our own journal.
-        if (
-          entry.name === '$RECYCLE.BIN' ||
-          entry.name === 'System Volume Information' ||
-          entry.name === '_rename_logs'
-        ) {
-          continue;
-        }
-
-        let stats;
-        try {
-          stats = await fs.lstat(fullPath);
-        } catch {
-          continue;
-        }
-        if (stats.isSymbolicLink()) continue;
+        if (SKIP_NAMES.has(entry.name)) continue;
+        if (entry.isSymbolicLink()) continue;
 
         const isDir = entry.isDirectory();
-        const type = isDir ? 'directory' : 'file';
 
-        // Directories are always traversed, even in 'files' mode.
-        if (isDir) stack.push(fullPath);
+        // On Windows a junction looks like a plain directory to readdir; only
+        // lstat reveals the reparse point. Files are trusted from the Dirent,
+        // which keeps a 78k-file scan from costing 78k extra syscalls.
+        if (isDir) {
+          const stats = await fs.lstat(fullPath).catch(() => null);
+          if (!stats || stats.isSymbolicLink()) continue;
+          stack.push(fullPath);
+        }
 
         const inScope = isDir ? options.scope !== 'files' : options.scope !== 'folders';
         if (!inScope) continue;
+
+        const type = isDir ? ('directory' as const) : ('file' as const);
 
         // No pattern: list everything at its current name for manual editing.
         if (!regex) {
@@ -185,39 +201,16 @@ export class Renamer {
           continue;
         }
 
-        if (ILLEGAL_NAME.test(newName)) {
-          items.push({
-            oldPath: fullPath,
-            oldName: entry.name,
-            newName,
-            type,
-            status: 'FAILED',
-            matched: true,
-            error: 'Resulting name contains characters Windows forbids',
-          });
-          continue;
-        }
-
-        if (RESERVED_NAMES.has(splitExt(newName).stem.toUpperCase())) {
-          items.push({
-            oldPath: fullPath,
-            oldName: entry.name,
-            newName,
-            type,
-            status: 'FAILED',
-            matched: true,
-            error: 'Resulting name is reserved by Windows',
-          });
-          continue;
-        }
+        const problem = describeNameProblem(newName);
 
         items.push({
           oldPath: fullPath,
           oldName: entry.name,
           newName,
           type,
-          status: 'PENDING',
+          status: problem ? 'FAILED' : 'PENDING',
           matched: true,
+          error: problem ?? undefined,
         });
       }
     }
@@ -256,6 +249,8 @@ export class Renamer {
    * Extensions are ignored during comparison so files behave like folders.
    *
    * Returns null when the example is ambiguous and the user must provide more.
+   * Guessing here is worse than asking: a literal rule built from one example
+   * matches that example and nothing else.
    */
   static generateSmartRule(request: SmartRuleRequest): string | null {
     const { current, desired } = request;
@@ -277,15 +272,6 @@ export class Renamer {
     const prefix = /^(\d+[_.\s-]+)(.*)$/.exec(currentStem);
     if (prefix && prefix[2] === desiredStem) {
       return '^(?:\\d+[_.\\s-]+)(?<base>.+)$';
-    }
-
-    // 3. Whole-string replacement:  the desired name appears verbatim in the
-    //    current name, so keep the surrounding remainder fixed.
-    const idx = currentStem.indexOf(desiredStem);
-    if (idx >= 0) {
-      const before = currentStem.slice(0, idx);
-      const after = currentStem.slice(idx + desiredStem.length);
-      return `^${escapeRegex(before)}(?<base>${escapeRegex(desiredStem)})${escapeRegex(after)}$`;
     }
 
     return null;
@@ -363,10 +349,7 @@ export class Renamer {
    * Detects duplicate target names within the same parent.
    * Case-insensitive, because NTFS is.
    */
-  static checkCollisions(items: RenameItem[]): {
-    collisions: RenameItem[];
-    existing: RenameItem[];
-  } {
+  static checkCollisions(items: RenameItem[]): { collisions: RenameItem[] } {
     const seen = new Map<string, string>();
     const collisions: RenameItem[] = [];
 
@@ -383,21 +366,18 @@ export class Renamer {
       }
     }
 
-    return { collisions, existing: [] };
+    return { collisions };
   }
 
   /**
-   * Finds items whose target path already exists on disk and is not itself
-   * being renamed away in this same batch. This is the "pre-existing target
-   * check" - it must run before the user is told a run is safe.
+   * Finds items whose target path already exists on disk.
+   *
+   * A target that is another item's current path counts as a conflict too:
+   * renaming A -> B while B -> C is a chain the executor cannot honour, since
+   * B is still occupied when A runs. Flagging it is conservative, and the
+   * checker must agree with what the executor will actually do.
    */
   static async findExistingTargets(items: RenameItem[]): Promise<RenameItem[]> {
-    const vacating = new Set(
-      items
-        .filter((i) => i.status === 'PENDING' && i.matched)
-        .map((i) => i.oldPath.toLowerCase()),
-    );
-
     const hits: RenameItem[] = [];
 
     for (const item of items) {
@@ -406,18 +386,27 @@ export class Renamer {
       const parent = path.dirname(item.oldPath);
       const target = path.join(parent, item.newName);
       if (target.toLowerCase() === item.oldPath.toLowerCase()) continue;
-      if (vacating.has(target.toLowerCase())) continue;
 
-      const exists = await fs.lstat(target).then(() => true).catch(() => false);
-      if (exists) hits.push(item);
+      if (await exists(target)) hits.push(item);
     }
 
     return hits;
   }
 
+  /** The items a run would actually touch, in execution order. */
+  private static selectPending(items: RenameItem[]): RenameItem[] {
+    return [...items]
+      .filter((i) => i.status === 'PENDING' && i.matched && i.newName !== i.oldName)
+      .sort((a, b) => b.oldPath.length - a.oldPath.length);
+  }
+
   /**
    * Applies renames deepest-first so that renaming a parent folder never
    * invalidates a child's recorded path.
+   *
+   * An *intent* journal is written before the first rename and rewritten with
+   * final statuses afterwards. If the process dies mid-run, the trail still
+   * exists and undo can recover the rows that actually landed.
    */
   static async applyRenames(
     items: RenameItem[],
@@ -425,8 +414,13 @@ export class Renamer {
     verification: string,
   ): Promise<Omit<RenameResult, 'verification'>> {
     void verification;
+    const plan = this.selectPending(items);
+    const { logPath, undoPath } = this.journalLocation(rootPath, 'renames');
+
+    await this.writeJournalFiles(logPath, undoPath, plan);
+
     const outcome = await this.performRenames(items);
-    const { logPath, undoPath } = await this.writeJournal(outcome.results, rootPath);
+    await this.writeJournalFiles(logPath, undoPath, outcome.results);
 
     return {
       success: outcome.failed === 0,
@@ -441,26 +435,45 @@ export class Renamer {
   /**
    * Reverts one journal: every row that succeeded is renamed back.
    * Runs deepest-first for the same reason apply does.
+   *
+   * Rows left as PENDING are crash leftovers - the process died between the
+   * intent write and the final write. They are reverted only if the item is
+   * demonstrably sitting at its planned new path.
    */
   static async revertJournal(logPath: string): Promise<RenameResult> {
     const rows = await this.readJournal(logPath);
-    const succeeded = rows.filter((r) => r.status === 'OK');
 
-    // old path -> new name, for every row that actually moved.
+    // Where each renamed path lives now, after ancestors moved too.
     const renamed = new Map<string, string>();
-    for (const row of succeeded) {
-      renamed.set(row.oldPath.toLowerCase(), row.newName);
+    for (const row of rows) {
+      if (row.status === 'OK' || row.status === 'PENDING') {
+        renamed.set(row.oldPath.toLowerCase(), row.newName);
+      }
     }
 
-    const reversed: RenameItem[] = succeeded.map((r) => ({
-      // Where the item actually is now — its ancestors may have moved too.
-      oldPath: resolveRenamedPath(r.oldPath, renamed),
-      oldName: r.newName,
-      newName: r.oldName,
-      type: r.type,
-      status: 'PENDING',
-      matched: true,
-    }));
+    const reversed: RenameItem[] = [];
+
+    for (const row of rows) {
+      if (row.status !== 'OK' && row.status !== 'PENDING') continue;
+
+      const currentPath = resolveRenamedPath(row.oldPath, renamed);
+
+      if (row.status === 'PENDING') {
+        const landed =
+          path.basename(currentPath).toLowerCase() === row.newName.toLowerCase() &&
+          (await exists(currentPath));
+        if (!landed) continue;
+      }
+
+      reversed.push({
+        oldPath: currentPath,
+        oldName: row.newName,
+        newName: row.oldName,
+        type: row.type,
+        status: 'PENDING',
+        matched: true,
+      });
+    }
 
     const outcome = await this.performRenames(reversed);
     const logDir = path.dirname(logPath);
@@ -486,9 +499,7 @@ export class Renamer {
     failed: number;
     skipped: number;
   }> {
-    const sorted = [...items]
-      .filter((i) => i.status === 'PENDING' && i.matched && i.newName !== i.oldName)
-      .sort((a, b) => b.oldPath.length - a.oldPath.length);
+    const sorted = this.selectPending(items);
 
     const results: RenameItem[] = [];
     let ok = 0;
@@ -500,6 +511,13 @@ export class Renamer {
       const targetPath = path.join(parent, item.newName);
 
       try {
+        const problem = describeNameProblem(item.newName);
+        if (problem) {
+          results.push({ ...item, status: 'FAILED', error: problem });
+          fail++;
+          continue;
+        }
+
         // Re-check immediately before renaming: nothing changed underneath us?
         const current = await fs.lstat(item.oldPath);
         if (current.isSymbolicLink()) {
@@ -510,13 +528,10 @@ export class Renamer {
 
         // Only case changes are allowed to match an existing entry (NTFS).
         const caseOnly = targetPath.toLowerCase() === item.oldPath.toLowerCase();
-        if (!caseOnly) {
-          const exists = await fs.lstat(targetPath).then(() => true).catch(() => false);
-          if (exists) {
-            results.push({ ...item, status: 'SKIPPED', error: 'Target already exists' });
-            skipped++;
-            continue;
-          }
+        if (!caseOnly && (await exists(targetPath))) {
+          results.push({ ...item, status: 'SKIPPED', error: 'Target already exists' });
+          skipped++;
+          continue;
         }
 
         // Two-step case-only rename: Windows won't rename `Foo` -> `FOO` in
@@ -524,7 +539,13 @@ export class Renamer {
         if (caseOnly) {
           const temp = path.join(parent, `~renamer-${Date.now()}-${ok}`);
           await fs.rename(item.oldPath, temp);
-          await fs.rename(temp, targetPath);
+          try {
+            await fs.rename(temp, targetPath);
+          } catch (err) {
+            // Never strand the item under a temp name.
+            await fs.rename(temp, item.oldPath).catch(() => undefined);
+            throw err;
+          }
         } else {
           await fs.rename(item.oldPath, targetPath);
         }
@@ -540,62 +561,81 @@ export class Renamer {
     return { results, ok, failed: fail, skipped };
   }
 
+  private static journalLocation(
+    rootPath: string,
+    prefix: string,
+  ): { logPath: string; undoPath: string } {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const logDir = path.join(rootPath, '_rename_logs');
+    return {
+      logPath: path.join(logDir, `${prefix}-${stamp}.csv`),
+      undoPath: path.join(logDir, `undo-${stamp}.ps1`),
+    };
+  }
+
   private static async writeJournal(
     results: RenameItem[],
     rootPath: string,
     prefix = 'renames',
   ): Promise<{ logPath: string; undoPath: string }> {
-    const logDir = path.join(rootPath, '_rename_logs');
-    await fs.mkdir(logDir, { recursive: true });
+    const { logPath, undoPath } = this.journalLocation(rootPath, prefix);
+    await this.writeJournalFiles(logPath, undoPath, results);
+    return { logPath, undoPath };
+  }
 
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const logPath = path.join(logDir, `${prefix}-${stamp}.csv`);
-    const undoPath = path.join(logDir, `undo-${stamp}.ps1`);
+  private static async writeJournalFiles(
+    logPath: string,
+    undoPath: string,
+    rows: RenameItem[],
+  ): Promise<void> {
+    await fs.mkdir(path.dirname(logPath), { recursive: true });
 
     const header =
       'Timestamp,Status,Type,Parent,OldName,NewName,OldFullPath,NewFullPath,Error\n';
 
-    // Where each row ended up, accounting for renamed ancestors.
+    // Where each row ends up, accounting for renamed ancestors. PENDING rows
+    // are the intent journal written before anything moved, so they count.
     const moved = new Map<string, string>();
-    for (const row of results) {
-      if (row.status === 'OK') moved.set(row.oldPath.toLowerCase(), row.newName);
+    for (const row of rows) {
+      if (row.status === 'OK' || row.status === 'PENDING') {
+        moved.set(row.oldPath.toLowerCase(), row.newName);
+      }
     }
 
-    const rows = results
-      .map((r) => {
-        const parent = path.dirname(r.oldPath);
-        return [
+    const body = rows
+      .map((row) =>
+        [
           new Date().toISOString(),
-          r.status,
-          r.type,
-          parent,
-          r.oldName,
-          r.newName,
-          r.oldPath,
-          resolveRenamedPath(r.oldPath, moved),
-          r.error ?? '',
+          row.status,
+          row.type,
+          path.dirname(row.oldPath),
+          row.oldName,
+          row.newName,
+          row.oldPath,
+          resolveRenamedPath(row.oldPath, moved),
+          row.error ?? '',
         ]
-          .map((v) => `"${String(v).replace(/"/g, '""')}"`)
-          .join(',');
-      })
+          .map((value) => `"${String(value).replace(/"/g, '""')}"`)
+          .join(','),
+      )
       .join('\n');
 
-    await fs.writeFile(logPath, `${header}${rows}\n`, 'utf8');
+    await fs.writeFile(logPath, `${header}${body}\n`, 'utf8');
 
     const psCsv = logPath.replace(/\\/g, '\\\\').replace(/'/g, "''");
     const undoContent = `# Auto-generated undo script - reverts one Renamer run.
 # Deepest paths are restored first so parents still exist.
 $csv = '${psCsv}'
 if (-not (Test-Path -LiteralPath $csv)) { throw "Log not found: $csv" }
-$rows = Import-Csv -LiteralPath $csv | Where-Object { $_.Status -eq 'OK' }
-Write-Host "Rows to revert: $($rows.Count)"
-# Longest paths first = children before their parents.
+# PENDING rows are crash leftovers: revert them only if they actually landed.
+$rows = Import-Csv -LiteralPath $csv | Where-Object { $_.Status -eq 'OK' -or $_.Status -eq 'PENDING' }
+Write-Host "Rows to consider: $($rows.Count)"
 $rows = $rows | Sort-Object { $_.NewFullPath.Length } -Descending
 $done = 0
 $failed = 0
 foreach ($r in $rows) {
     if (-not (Test-Path -LiteralPath $r.NewFullPath)) {
-        Write-Host "  MISSING  $($r.NewFullPath)"; $failed++; continue
+        Write-Host "  SKIP     $($r.NewFullPath) not present"; continue
     }
     if (Test-Path -LiteralPath $r.OldFullPath) {
         Write-Host "  CONFLICT $($r.OldFullPath) already exists"; $failed++; continue
@@ -611,20 +651,19 @@ foreach ($r in $rows) {
 }
 Write-Host "Reverted $done, failed $failed."`;
     await fs.writeFile(undoPath, undoContent, 'utf8');
-
-    return { logPath, undoPath };
   }
 
   /** Parses a Renamer CSV journal back into items (used by the Undo browser). */
   static async readJournal(csvPath: string): Promise<RenameItem[]> {
     const text = await fs.readFile(csvPath, 'utf8');
-    const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
+    const lines = text.split(/\r?\n/).filter((line) => line.trim().length > 0);
     if (lines.length < 2) return [];
 
     const parseLine = (line: string): string[] => {
       const out: string[] = [];
       let field = '';
       let inQuotes = false;
+
       for (let i = 0; i < line.length; i++) {
         const ch = line[i];
         if (inQuotes) {
@@ -645,22 +684,23 @@ Write-Host "Reverted $done, failed $failed."`;
           field += ch;
         }
       }
+
       out.push(field);
       return out;
     };
 
-    const rows = lines.slice(1).map(parseLine);
-
-    return rows
-      .filter((r) => r.length >= 8)
-      .map((r) => ({
-        oldPath: r[6],
-        oldName: r[4],
-        newName: r[5],
-        type: r[2] === 'directory' ? ('directory' as const) : ('file' as const),
-        status: (r[1] as RenameItem['status']) ?? 'PENDING',
+    return lines
+      .slice(1)
+      .map(parseLine)
+      .filter((row) => row.length >= 8)
+      .map((row) => ({
+        oldPath: row[6],
+        oldName: row[4],
+        newName: row[5],
+        type: row[2] === 'directory' ? ('directory' as const) : ('file' as const),
+        status: (row[1] as RenameItem['status']) ?? 'PENDING',
         matched: true,
-        error: r[8] || undefined,
+        error: row[8] || undefined,
       }));
   }
 }

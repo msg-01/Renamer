@@ -20,6 +20,7 @@ const api: RenamerApi = {
     ipcRenderer.invoke('rule:generateFromExamples', examples),
   apply: (request: ApplyRequest) => ipcRenderer.invoke('fs:apply', request),
   listRuns: (rootPath: string) => ipcRenderer.invoke('fs:listRuns', rootPath),
+  readRun: (request: RevertRequest) => ipcRenderer.invoke('fs:readRun', request),
   revert: (request: RevertRequest) => ipcRenderer.invoke('fs:revert', request),
   revealPath: (targetPath: string) => ipcRenderer.invoke('shell:reveal', targetPath),
 };

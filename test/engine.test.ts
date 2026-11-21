@@ -1,8 +1,8 @@
-import { promises as fs } from 'fs';
+﻿import { promises as fs } from 'fs';
 import path from 'path';
 import os from 'os';
 import assert from 'assert';
-import { Renamer } from '../src/main/renamer.ts';
+import { Renamer, describeNameProblem } from '../src/main/renamer.ts';
 
 const HASH_RULE = '^(?<base>.+)_[0-9a-f]{6}$';
 
@@ -191,14 +191,14 @@ async function main() {
   const log = await fs.readFile(result.logPath!, 'utf8');
   const undo = await fs.readFile(result.undoPath!, 'utf8');
   check('log has one row per renamed item', log.trim().split(/\r?\n/).length, 7);
-  check('undo reverts only OK rows', undo.includes("Where-Object { $_.Status -eq 'OK' }"), true);
+  check('undo reverts OK and crash-leftover rows', undo.includes("$_.Status -eq 'OK' -or $_.Status -eq 'PENDING'"), true);
   check('undo restores children before parents', undo.includes('-Descending'), true);
 
   const parsed = await Renamer.readJournal(result.logPath!);
   check('journal round-trips', parsed.length, 6);
   check('journal keeps old name', parsed.find((p) => p.newName === 'Chapter 1')?.oldName, 'Chapter 1_bb5ec6');
 
-  console.log('\n=== 12. case-only rename ===');
+  console.log('\n=== 11. case-only rename ===');
 
   const caseDir = await fs.mkdtemp(path.join(os.tmpdir(), 'renamer-case-'));
   await fs.mkdir(path.join(caseDir, 'chapter 5_aaaaaa'));
@@ -208,7 +208,7 @@ async function main() {
   check('case-only rename succeeded', caseResult.renamedCount, 1);
   check('case-only rename applied', await fs.stat(path.join(caseDir, 'Chapter 5')).then(() => true), true);
 
-  console.log('\n=== 13. nested apply + revert (parent AND child renamed) ===');
+  console.log('\n=== 12. nested apply + revert (parent AND child renamed) ===');
 
   const exists = (target: string) => fs.stat(target).then(() => true).catch(() => false);
   const nestDir = await fs.mkdtemp(path.join(os.tmpdir(), 'renamer-nest-'));
@@ -248,6 +248,79 @@ async function main() {
     await fs.readFile(path.join(nestDir, 'Series 1_aaaaaa', 'Chapter 1_bbbbbb', 'page.jpg'), 'utf8'),
     'bytes',
   );
+
+  console.log('\n=== 13. unrenamed folder between two renamed ones ===');
+
+  // The ancestor resolver must keep walking past folders that did NOT match.
+  const gapDir = await fs.mkdtemp(path.join(os.tmpdir(), 'renamer-gap-'));
+  await fs.mkdir(path.join(gapDir, 'Series_aaaaaa', 'Extras', 'Chapter_1_bbbbbb'), {
+    recursive: true,
+  });
+  await fs.writeFile(
+    path.join(gapDir, 'Series_aaaaaa', 'Extras', 'Chapter_1_bbbbbb', 'page.jpg'),
+    'bytes',
+  );
+
+  const gapItems = await Renamer.scan(gapDir, { pattern: HASH_RULE, scope: 'folders' });
+  check('outer and inner matched, middle is an outlier', gapItems.filter((i) => i.matched).length, 2);
+
+  const gapResult = await Renamer.applyRenames(gapItems, gapDir, 'standard');
+  check('both renamed', gapResult.renamedCount, 2);
+  check(
+    'inner item landed under the renamed outer folder',
+    await exists(path.join(gapDir, 'Series', 'Extras', 'Chapter_1')),
+    true,
+  );
+
+  const gapCsv = await fs.readFile(gapResult.logPath!, 'utf8');
+  check(
+    'journal resolves through the unrenamed folder',
+    gapCsv.includes(`${path.join('Series', 'Extras', 'Chapter_1')}"`),
+    true,
+  );
+  check(
+    'journal does not keep the stale outer name in NewFullPath',
+    gapCsv.includes(`${path.join('Series_aaaaaa', 'Extras', 'Chapter_1')}"`),
+    false,
+  );
+
+  const gapRevert = await Renamer.revertJournal(gapResult.logPath!);
+  check('revert restored both', gapRevert.renamedCount, 2);
+  check('revert failed none', gapRevert.failedCount, 0);
+  check(
+    'inner item restored exactly',
+    await exists(path.join(gapDir, 'Series_aaaaaa', 'Extras', 'Chapter_1_bbbbbb')),
+    true,
+  );
+  check(
+    'content intact after the round trip',
+    await fs.readFile(
+      path.join(gapDir, 'Series_aaaaaa', 'Extras', 'Chapter_1_bbbbbb', 'page.jpg'),
+      'utf8',
+    ),
+    'bytes',
+  );
+
+  console.log('\n=== 14. name validation is shared by scan and apply ===');
+
+  check('reserved name rejected', describeNameProblem('CON'), 'Reserved by Windows');
+  check('illegal character rejected', describeNameProblem('a:b'), 'Contains characters Windows forbids');
+  check('trailing dot rejected', describeNameProblem('Chapter 1.'), 'Windows trims trailing dots and spaces');
+  check('normal name accepted', describeNameProblem('Chapter 1'), null);
+
+  const badDir = await fs.mkdtemp(path.join(os.tmpdir(), 'renamer-bad-'));
+  await fs.mkdir(path.join(badDir, 'CON_aaaaaa'));
+  const badItems = await Renamer.scan(badDir, { pattern: HASH_RULE, scope: 'folders' });
+  check('scan blocks a reserved result', badItems[0]?.status, 'FAILED');
+  check('scan explains why', badItems[0]?.error, 'Reserved by Windows');
+
+  const sneaky = await Renamer.applyRenames(
+    [{ ...badItems[0], status: 'PENDING' as const }],
+    badDir,
+    'standard',
+  );
+  check('apply refuses the edited name too', sneaky.renamedCount, 0);
+  check('apply counts it failed', sneaky.failedCount, 1);
 
   console.log(`\n${failures === 0 ? 'ALL TESTS PASSED' : `${failures} TEST(S) FAILED`}`);
   process.exit(failures === 0 ? 0 : 1);

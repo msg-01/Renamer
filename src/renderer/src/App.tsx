@@ -186,7 +186,7 @@ export default function App() {
   const blockedCount = scan?.items.filter((item) => item.status === 'FAILED').length ?? 0;
 
   const setAll = (checked: boolean, rows: RenameItem[]) => {
-    const togglable = rows.filter((item) => item.status !== 'FAILED');
+    const togglable = rows.filter((item) => item.status !== 'FAILED' && item.matched);
     setSelected((previous) => {
       const next = new Set(previous);
       for (const item of togglable) {
@@ -547,6 +547,7 @@ export default function App() {
               busy={busy !== null}
               onRefresh={() => rootPath && void loadRuns(rootPath)}
               onRevert={(run) => void revert(run)}
+              readRun={(logPath) => window.renamer.readRun({ logPath })}
             />
           )}
         </main>

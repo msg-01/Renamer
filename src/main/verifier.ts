@@ -92,18 +92,33 @@ export class Verifier {
     return { entries, totalBytes };
   }
 
-  /** Returns a list of human-readable problems; empty means verified. */
+  /**
+   * Returns a list of human-readable problems; empty means verified.
+   *
+   * `ignoreRelativePrefixes` skips subtrees that were themselves renamed: their
+   * keys necessarily changed, and they are verified as their own items.
+   */
   static async verify(
     newPath: string,
     type: ItemType,
     before: ItemSnapshot,
     level: VerificationLevel,
+    ignoreRelativePrefixes: string[] = [],
   ): Promise<string[]> {
     const problems: string[] = [];
 
     const after = await this.snapshot(newPath, type, level);
 
+    const ignored = (key: string): boolean =>
+      ignoreRelativePrefixes.some((prefix) => {
+        const candidate = key.toLowerCase();
+        const wanted = prefix.toLowerCase();
+        return candidate === wanted || candidate.startsWith(`${wanted}/`);
+      });
+
     for (const [key, was] of before.entries) {
+      if (ignored(key)) continue;
+
       const now = after.entries.get(key);
       if (!now) {
         problems.push(`missing: ${key || path.basename(newPath)}`);

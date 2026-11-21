@@ -109,6 +109,8 @@ export interface RenamerApi {
   generateRuleFromExamples(examples: SmartRuleRequest[]): Promise<string | null>;
   apply(request: ApplyRequest): Promise<RenameResult>;
   listRuns(rootPath: string): Promise<RunInfo[]>;
+  /** Rows of one journal, for previewing a revert before running it. */
+  readRun(request: RevertRequest): Promise<RenameItem[]>;
   revert(request: RevertRequest): Promise<RenameResult>;
   revealPath(targetPath: string): Promise<void>;
 }

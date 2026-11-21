@@ -139,6 +139,14 @@ async function main() {
   check('one run recorded', runs.length, 1);
   check('run counts 4 renames', runs[0]?.renamedCount, 4);
 
+  const preview = await evaluate(
+    cdp,
+    `window.renamer.readRun({ logPath: ${JSON.stringify(runs[0]?.logPath)} })`,
+  );
+  check('preview rows returned', preview.length, 4);
+  check('preview rows are revertible', preview.filter((r) => r.status === 'OK').length, 4);
+  check('preview keeps the original name', preview.some((r) => r.newName === 'photo.jpg'), true);
+
   const reverted = await evaluate(
     cdp,
     `window.renamer.revert({ logPath: ${JSON.stringify(runs[0]?.logPath)} })`,
@@ -146,6 +154,38 @@ async function main() {
   check('revert error', reverted.error ?? null, null);
   check('reverted all', reverted.renamedCount, 4);
   check('revert failed', reverted.failedCount, 0);
+
+  // Nested rename: a parent and a child both renamed, with an unrenamed folder
+  // between them. Verification must not report false failures here.
+  const nestedRoot = JSON.stringify(process.env.RENAMER_NESTED);
+  console.log('\n=== nested rename verifies through IPC ===');
+
+  const nestedScan = await evaluate(
+    cdp,
+    `window.renamer.scan({ rootPath: ${nestedRoot}, pattern: ${rule}, scope: 'folders' })`,
+  );
+  check('nested scan error', nestedScan.error ?? null, null);
+  check('nested matched', nestedScan.items.filter((i) => i.matched).length, 2);
+
+  const nestedResult = await evaluate(
+    cdp,
+    `window.renamer.apply({ rootPath: ${nestedRoot}, items: ${JSON.stringify(
+      nestedScan.items.filter((i) => i.status === 'PENDING' && i.matched),
+    )}, verificationLevel: 'verification' })`,
+  );
+  check('nested apply error', nestedResult.error ?? null, null);
+  check('nested renamed', nestedResult.renamedCount, 2);
+  check('nested verification ok (no false alarm)', nestedResult.verification?.ok, true);
+  check('nested verification problems', nestedResult.verification?.problems, []);
+  check('nested success flag', nestedResult.success, true);
+
+  const nestedRuns = await evaluate(cdp, `window.renamer.listRuns(${nestedRoot})`);
+  const nestedRevert = await evaluate(
+    cdp,
+    `window.renamer.revert({ logPath: ${JSON.stringify(nestedRuns[0]?.logPath)} })`,
+  );
+  check('nested revert', nestedRevert.renamedCount, 2);
+  check('nested revert failed', nestedRevert.failedCount, 0);
 
   cdp.close();
 
