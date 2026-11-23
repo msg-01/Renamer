@@ -303,7 +303,12 @@ function registerIpc(): void {
       if (!stat?.isDirectory()) return empty(`Not a folder: ${rootPath}`);
 
       const scope: ItemScope = request.scope ?? 'folders';
-      const items = await Renamer.scan(rootPath, { pattern: request.pattern, scope });
+      const items = await Renamer.scan(rootPath, {
+        pattern: request.pattern,
+        scope,
+        depthLevel: request.depthLevel,
+        depthMode: request.depthMode,
+      });
 
       const { collisions } = Renamer.checkCollisions(items);
       const existing = await Renamer.findExistingTargets(items);

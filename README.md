@@ -1,56 +1,125 @@
 # Renamer
 
-A professional, safe, and reversible bulk folder renaming desktop application
-(Electron + React + Vite + TypeScript + Tailwind CSS).
+Bulk-rename files and folders across a whole tree on Windows — safely, and with
+an undo that actually works.
 
-This repository contains the new desktop app alongside existing project
-material. The following pre-existing folders are **not** part of the app build
-and are left untouched:
+You describe the change once, by example:
 
-- `legacy/` — original PowerShell tooling and notes
-- `docs/` — project documentation
-- `_rename_logs/` — historical CSV journals and undo scripts
+```
+Chapter 1_bb5ec6   →   Chapter 1
+```
 
-See `GOAL.md` for the full product specification.
+Renamer works out the pattern, shows every rename it intends to make, and only
+touches a file when you press the button. Every run writes a journal and a
+`.ps1` undo script, so "undo" is a file operation, not a promise.
+
+![Tree view of the interface](design/shots/paper-tree.png)
+
+> The screenshot is the interface design, which is being ported into the app.
+> The engine, safety model, and undo are already implemented and tested.
+
+## Why another renamer
+
+Most bulk renamers either guess too much or too little. This one is built around
+two rules:
+
+1. **Nothing is dropped silently.** A folder that doesn't match the pattern is
+   returned as `matched: false`, shown to you, and never renamed.
+2. **Nothing is renamed without a way back.** Journals are written atomically
+   before the first rename, and undo resolves renamed ancestors.
+
+It was built for a real library of 2,162 chapter folders named `Title_hash`,
+where a naive `_.*$` pattern would have destroyed titles like
+`For Sale_ Fallen Lady, Never Used`.
+
+## What it does
+
+- Renames **files**, **folders**, or **both** in one batch.
+- **Smart rules from examples** — type one current → desired pair; Renamer
+  infers the pattern. Ambiguous? It asks for up to three examples.
+- **Depth control** — the folder you scan is not always the level you rename.
+  Point at `E:\Manga`, and rename only what sits three levels down.
+  *From level N* renames everything from N down; *Only level N* renames exactly
+  that level and leaves deeper rows alone. The level is learned from your
+  example and can always be set by hand.
+- **Four views** — List, Tree, Diff, Paths — over one shared selection, so
+  switching views never changes what will be renamed.
+- **Honest selection** — a folder's checkbox drives its whole branch and shows
+  a dash with `n of m` when only part of it is selected. Clicking the row
+  instead of the box selects the folder alone.
+- **Outliers are surfaced**, never hidden. Choose Bucket or Inline.
+- **Three safety levels**: Standard (journal), Verify (size before/after), Deep
+  MD5 (content hash before/after).
+- **Undo** from the journal, plus a generated PowerShell script per run.
+
+## Install (no build required)
+
+1. Download `Renamer-<version>-setup.exe` from **Releases**.
+2. Double-click it. No administrator rights, no UAC prompt; it installs to
+   `%LOCALAPPDATA%\Programs\Renamer` and adds Desktop and Start Menu shortcuts.
+
+A portable `.exe` is also published. Prefer the installer: the portable build
+re-extracts roughly 250 MB to `%TEMP%` on every launch, which takes about 20
+seconds the first time.
+
+## Use
+
+1. **Choose folder** — the tree you want to scan.
+2. **What to rename** — Folders, Files, or Both.
+3. **Rule** — type one current → desired example.
+4. **Depth** — accept the learned level, or set it with − / +.
+5. **Review** — switch between List, Tree, Diff and Paths; untick anything you
+   want left alone.
+6. **Rename** — then verify in Explorer, or use **Undo** from the journal.
+
+## Build from source
+
+Requires Node.js 20.19+ or 22.12+ (developed on Node 24) and npm 7+.
+
+```powershell
+npm install
+npm run dev        # Vite dev server + Electron window, hot reload
+npm run build      # production bundles -> out/
+npm run typecheck  # TypeScript, no emit
+npm test           # engine test suite (96 checks)
+npm run dist       # NSIS installer + portable exe -> release/
+```
 
 ## Layout
 
 ```
 src/
-  main/       Electron main process — all Node/filesystem access lives here
-  preload/    contextBridge IPC bridge — the only API exposed to the UI
+  main/       Electron main process — every filesystem operation lives here
+  preload/    contextBridge IPC bridge — the only API the UI can call
   renderer/   React + Tailwind UI (Vite root)
   shared/     Types shared across process boundaries
+test/         engine tests and the CDP end-to-end script
+legacy/       the original PowerShell tooling, kept for reference
+design/       interface prototypes and the headless render harness
 ```
 
-The renderer has no Node access. It talks to the main process exclusively
-through `window.renamer`, defined in `src/preload/index.ts`.
+The renderer has no Node access. It talks to the main process only through
+`window.renamer`, and the main process refuses to rename outside the folders you
+explicitly approved.
 
-## Requirements
+## Safety model
 
-- Node.js 20.19+ / 22.12+ (developed on Node 24)
-- npm 7+
+- Renames run **deepest-first**, so a folder rename never invalidates a child
+  path mid-run.
+- Journals are written **atomically** (temp file, then rename) and an intent
+  journal is written **before** the first rename.
+- An interrupted run leaves `PENDING` rows that the next launch reports.
+- Drive roots are refused unless explicitly allowed.
+- Protected titles are never matched by the default rule.
 
-## Getting started
+## Known limitations
 
-```powershell
-npm install
-npm run dev
-```
+- Windows only (the packaging and the undo script are Windows-specific).
+- A name cycle inside one batch (`A→B`, `B→A`) is reported as a conflict rather
+  than resolved.
+- The preview renders at most 400 rows; the rename itself has no such limit.
+- Deep MD5 shows no progress during the snapshot phase.
 
-`npm run dev` starts the Vite dev server and opens the Electron window with
-hot reload.
+## License
 
-## Other commands
-
-```powershell
-npm run build       # production bundles for main, preload and renderer -> out/
-npm run preview     # run the built app
-npm run typecheck   # TypeScript check, no emit
-```
-
-## Current status
-
-The UI is a Hello World smoke test that also verifies the secure IPC bridge
-(the "Check app version" button calls the main process through the preload
-script). The renaming engine, preview table, journaling and undo UI are next.
+MIT — see [LICENSE](LICENSE).

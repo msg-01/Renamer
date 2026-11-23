@@ -5,6 +5,7 @@ import type {
   RenameResult,
   SmartRuleRequest,
   ItemScope,
+  DepthMode,
 } from '../shared/types';
 
 /** Characters Windows forbids in a file or folder name. */
@@ -135,14 +136,33 @@ export class Renamer {
    */
   static async scan(
     root: string,
-    options: { pattern?: string; scope: ItemScope },
+    options: {
+      pattern?: string;
+      scope: ItemScope;
+      depthLevel?: number;
+      depthMode?: DepthMode;
+    },
   ): Promise<RenameItem[]> {
     const items: RenameItem[] = [];
-    const stack: string[] = [root];
+    // Each frame carries the level of the entries inside that folder.
+    const stack: Array<{ dir: string; level: number }> = [{ dir: root, level: 1 }];
     const regex = options.pattern ? new RegExp(options.pattern) : null;
 
+    // A depth window bounds which levels may be renamed. Traversal is never
+    // bounded: files deep inside a folder still need to be found when only a
+    // shallow level is being renamed, and vice versa.
+    const limit =
+      Number.isFinite(options.depthLevel) && (options.depthLevel as number) >= 1
+        ? Math.floor(options.depthLevel as number)
+        : null;
+    const mode: DepthMode = options.depthMode === 'only' ? 'only' : 'from';
+    const inDepth = (level: number): boolean => {
+      if (limit === null) return true;
+      return mode === 'only' ? level === limit : level >= limit;
+    };
+
     while (stack.length > 0) {
-      const current = stack.pop()!;
+      const { dir: current, level } = stack.pop()!;
 
       let entries;
       try {
@@ -167,11 +187,11 @@ export class Renamer {
         if (isDir) {
           const stats = await fs.lstat(fullPath).catch(() => null);
           if (!stats || stats.isSymbolicLink()) continue;
-          stack.push(fullPath);
+          stack.push({ dir: fullPath, level: level + 1 });
         }
 
         const inScope = isDir ? options.scope !== 'files' : options.scope !== 'folders';
-        if (!inScope) continue;
+        if (!inScope || !inDepth(level)) continue;
 
         const type = isDir ? ('directory' as const) : ('file' as const);
 

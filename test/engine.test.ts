@@ -403,6 +403,87 @@ async function main() {
   const silent = await Renamer.scan(progDir, { pattern: HASH_RULE, scope: 'folders' });
   check('a no-op run emits nothing', silent.filter((i) => i.status === 'PENDING').length, 0);
 
+  console.log('\n=== 17. depth window bounds what may be renamed ===');
+
+  const depthDir = await makeSandbox('depth');
+
+  const allBoth = await Renamer.scan(depthDir, { pattern: HASH_RULE, scope: 'both' });
+  check('no depth limit returns every level', allBoth.length, 11);
+
+  const from2 = await Renamer.scan(depthDir, {
+    pattern: HASH_RULE,
+    scope: 'both',
+    depthLevel: 2,
+    depthMode: 'from',
+  });
+  check(
+    'from level 2 keeps level 2 and deeper',
+    from2.map((i) => i.oldName).sort(),
+    ['Chapter 9_aa11bb', 'deep_cc22dd.jpg'],
+  );
+
+  const only2 = await Renamer.scan(depthDir, {
+    pattern: HASH_RULE,
+    scope: 'both',
+    depthLevel: 2,
+    depthMode: 'only',
+  });
+  check('only level 2 keeps exactly that level', only2.map((i) => i.oldName), ['Chapter 9_aa11bb']);
+
+  const only1Folders = await Renamer.scan(depthDir, {
+    pattern: HASH_RULE,
+    scope: 'folders',
+    depthLevel: 1,
+    depthMode: 'only',
+  });
+  check('only level 1 folders excludes the nested one', only1Folders.length, 6);
+  check(
+    'a level-1 outlier is still surfaced',
+    only1Folders.some((i) => i.oldName === 'nested'),
+    true,
+  );
+  check(
+    'an out-of-depth target is absent, not skipped',
+    only1Folders.some((i) => i.oldName === 'Chapter 9_aa11bb'),
+    false,
+  );
+
+  const only3Files = await Renamer.scan(depthDir, {
+    pattern: HASH_RULE,
+    scope: 'both',
+    depthLevel: 3,
+    depthMode: 'only',
+  });
+  check('only level 3 finds the deepest file', only3Files.map((i) => i.oldName), ['deep_cc22dd.jpg']);
+  check(
+    'containers above the window are absent, not bucketed as outliers',
+    only3Files.length,
+    1,
+  );
+
+  const from1 = await Renamer.scan(depthDir, {
+    pattern: HASH_RULE,
+    scope: 'folders',
+    depthLevel: 1,
+    depthMode: 'from',
+  });
+  check('from level 1 still reaches the nested folder', from1.length, 7);
+
+  const badDepth = await Renamer.scan(depthDir, {
+    pattern: HASH_RULE,
+    scope: 'both',
+    depthLevel: 0,
+  });
+  check('a depth below 1 is ignored, not clamped to 1', badDepth.length, 11);
+
+  const fracDepth = await Renamer.scan(depthDir, {
+    pattern: HASH_RULE,
+    scope: 'both',
+    depthLevel: 2.7,
+    depthMode: 'only',
+  });
+  check('a fractional level floors to an integer', fracDepth.map((i) => i.oldName), ['Chapter 9_aa11bb']);
+
   console.log(`\n${failures === 0 ? 'ALL TESTS PASSED' : `${failures} TEST(S) FAILED`}`);
   process.exit(failures === 0 ? 0 : 1);
 }

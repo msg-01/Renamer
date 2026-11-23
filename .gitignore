@@ -28,3 +28,10 @@ Thumbs.db
 
 # Design canvas bundle (the extracted files are committed instead)
 *Master Design Canvas/*.zip
+
+# Personal rename journals — real paths and titles, never published
+_rename_logs/
+
+# Generated design artefacts (the sources and the chosen renders are committed)
+design/compare-inline.html
+design/shots/diag-*.png

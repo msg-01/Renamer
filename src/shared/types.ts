@@ -58,12 +58,29 @@ export interface SmartRuleRequest {
   desired: string;
 }
 
+/**
+ * How a scan's depth window is interpreted.
+ * - 'from' : rename at level N and every level below it
+ * - 'only' : rename exactly level N, leaving deeper items alone
+ *
+ * Levels are 1-based below the scan root: level 1 is the root's direct
+ * children. The root itself is never a rename candidate.
+ */
+export type DepthMode = 'from' | 'only';
+
 export interface ScanRequest {
   rootPath: string;
   pattern?: string;
   scope: ItemScope;
   /** Required to scan a bare drive root such as C:\. */
   allowRootDrive?: boolean;
+  /**
+   * 1-based level below the root at which renaming starts (or is confined to,
+   * with `depthMode: 'only'`). Omit to consider every level.
+   */
+  depthLevel?: number;
+  /** Defaults to 'from'. */
+  depthMode?: DepthMode;
 }
 
 export interface ScanResult {
