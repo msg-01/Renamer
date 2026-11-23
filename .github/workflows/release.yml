@@ -1,0 +1,51 @@
+name: release
+
+# Pushing a tag like v0.1.0 builds both Windows binaries on a clean runner and
+# attaches them to a GitHub Release. That is what makes "download the installer
+# from Releases" true for someone who has never installed Node.
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Engine tests
+        run: npm test
+
+      # CSC_IDENTITY_AUTO_DISCOVERY stops electron-builder looking for a
+      # certificate that this project does not have; the binaries are unsigned.
+      - name: Package
+        run: npm run dist -- --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+      - name: Attach binaries to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release/*-setup.exe
+            release/*-portable.exe
+          generate_release_notes: true

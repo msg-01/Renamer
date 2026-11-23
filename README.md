@@ -62,6 +62,22 @@ A portable `.exe` is also published. Prefer the installer: the portable build
 re-extracts roughly 250 MB to `%TEMP%` on every launch, which takes about 20
 seconds the first time.
 
+### If Windows warns you
+
+The binaries are unsigned, so the first launch of a downloaded exe may show
+*"Windows protected your PC"*. Choose **More info → Run anyway**. Removing that
+prompt needs a paid code-signing certificate; nothing else triggers it.
+
+## Run it from the repository (one click)
+
+Cloned the repo and have Node.js 20.19+ or 22.12+? **Double-click
+`Start Renamer.cmd`.**
+
+It installs dependencies on the first run, builds if `out/` is missing, then
+starts the app. `Start Renamer.cmd --rebuild` forces a rebuild first. If Node.js
+is missing it explains both options and stops — it never installs anything
+system-wide.
+
 ## Use
 
 1. **Choose folder** — the tree you want to scan.
@@ -79,11 +95,23 @@ Requires Node.js 20.19+ or 22.12+ (developed on Node 24) and npm 7+.
 ```powershell
 npm install
 npm run dev        # Vite dev server + Electron window, hot reload
+npm start          # run the built bundle (what Start Renamer.cmd calls)
 npm run build      # production bundles -> out/
 npm run typecheck  # TypeScript, no emit
-npm test           # engine test suite (96 checks)
+npm test           # engine test suite (107 checks)
 npm run dist       # NSIS installer + portable exe -> release/
 ```
+
+## Publishing a release
+
+```powershell
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+`.github/workflows/release.yml` typechecks, runs the engine tests, builds the
+installer and the portable exe on a clean Windows runner, and attaches both to
+the GitHub Release. Nothing is published from a developer machine.
 
 ## Layout
 
