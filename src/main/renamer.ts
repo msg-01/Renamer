@@ -1,5 +1,6 @@
 import { promises as fs } from 'fs';
 import path from 'path';
+import { withinDepth } from '../shared/depth.ts';
 import type {
   RenameItem,
   RenameResult,
@@ -150,16 +151,10 @@ export class Renamer {
 
     // A depth window bounds which levels may be renamed. Traversal is never
     // bounded: files deep inside a folder still need to be found when only a
-    // shallow level is being renamed, and vice versa.
-    const limit =
-      Number.isFinite(options.depthLevel) && (options.depthLevel as number) >= 1
-        ? Math.floor(options.depthLevel as number)
-        : null;
-    const mode: DepthMode = options.depthMode === 'only' ? 'only' : 'from';
-    const inDepth = (level: number): boolean => {
-      if (limit === null) return true;
-      return mode === 'only' ? level === limit : level >= limit;
-    };
+    // shallow level is being renamed, and vice versa. The rule itself lives in
+    // shared/depth so the interface cannot disagree with the engine.
+    const inDepth = (level: number): boolean =>
+      withinDepth(level, options.depthLevel, options.depthMode);
 
     while (stack.length > 0) {
       const { dir: current, level } = stack.pop()!;
@@ -200,6 +195,7 @@ export class Renamer {
           items.push({
             oldPath: fullPath,
             oldName: entry.name,
+            depth: level,
             newName: entry.name,
             type,
             status: 'PENDING',
@@ -215,6 +211,7 @@ export class Renamer {
           items.push({
             oldPath: fullPath,
             oldName: entry.name,
+            depth: level,
             newName: entry.name,
             type,
             status: 'SKIPPED',
@@ -232,6 +229,7 @@ export class Renamer {
           items.push({
             oldPath: fullPath,
             oldName: entry.name,
+            depth: level,
             newName: entry.name,
             type,
             status: 'SKIPPED',
@@ -246,6 +244,7 @@ export class Renamer {
         items.push({
           oldPath: fullPath,
           oldName: entry.name,
+          depth: level,
           newName,
           type,
           status: problem ? 'FAILED' : 'PENDING',
@@ -511,6 +510,7 @@ export class Renamer {
         type: row.type,
         status: 'PENDING',
         matched: true,
+        depth: 0,
       });
     }
 
@@ -754,6 +754,7 @@ Write-Host "Reverted $done, failed $failed."`;
         type: row[2] === 'directory' ? ('directory' as const) : ('file' as const),
         status: (row[1] as RenameItem['status']) ?? 'PENDING',
         matched: true,
+        depth: 0,
         error: row[8] || undefined,
       }));
   }

@@ -98,7 +98,7 @@ npm run dev        # Vite dev server + Electron window, hot reload
 npm start          # run the built bundle (what Start Renamer.cmd calls)
 npm run build      # production bundles -> out/
 npm run typecheck  # TypeScript, no emit
-npm test           # engine test suite (107 checks)
+npm test           # engine test suite (119 checks)
 npm run dist       # NSIS installer + portable exe -> release/
 ```
 

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
   ApplyProgress,
+  DepthMode,
   ItemScope,
   RenameItem,
   RenameResult,
@@ -9,38 +10,46 @@ import type {
   SmartRuleRequest,
   VerificationLevel,
 } from '../../shared/types';
-import { LevelPicker, ScopePicker, Segmented, Section } from './components/Controls';
+import { depthCounts, dominantDepth, withinDepth } from '../../shared/depth';import { Bucket } from './components/Bucket';
 import { HistoryPanel } from './components/HistoryPanel';
-import { PreviewTable } from './components/PreviewTable';
-import { RulePanel } from './components/RulePanel';
-import { count } from './lib/format';
+import { FolderChipIcon, MarkIcon, SearchIcon } from './components/Icons';
+import { PreviewViews, VIEW_NOTES, type ViewMode } from './components/PreviewViews';
+import { Rail } from './components/Rail';
+import {
+  branchTargets,
+  boxState,
+  buildTree,
+  computeStats,
+  count,
+  depthFromExample,
+  expandableKeys,
+  isSelectable,
+  isTarget,
+  matchesFilter,
+  pruneTree,
+  type Plan,
+  type TreeNode,
+} from './lib/preview';
 
 const DEFAULT_RULE = '^(?<base>.+)_[0-9a-f]{6}$';
+const MAX_LEVEL = 12;
 
-/** Rendering 70k DOM rows would freeze the window; filtering narrows it. */
-const MAX_ROWS = 400;
-
+type Theme = 'paper' | 'darkroom';
+type DepthSource = 'auto' | 'scan' | 'example' | 'manual';
+type Depth = { mode: DepthMode; level: number; source: DepthSource };
 type Notice = { kind: 'ok' | 'warn' | 'error'; text: string };
 type Busy = 'scan' | 'apply' | 'revert' | 'rule' | null;
 
-function safePaths(result: ScanResult): Set<string> {
-  const blocked = new Set(
-    [...result.collisions, ...result.existing].map((item) => item.oldPath),
-  );
-  return new Set(
-    result.items
-      .filter((item) => item.status === 'PENDING' && item.matched && !blocked.has(item.oldPath))
-      .map((item) => item.oldPath),
-  );
-}
-
-function matchesFilter(item: RenameItem, needle: string): boolean {
-  if (!needle) return true;
-  const haystack = `${item.oldName}\n${item.newName}\n${item.oldPath}`.toLowerCase();
-  return haystack.includes(needle);
+function readTheme(): Theme {
+  try {
+    return localStorage.getItem('renamer-theme') === 'darkroom' ? 'darkroom' : 'paper';
+  } catch {
+    return 'paper';
+  }
 }
 
 export default function App() {
+  const [theme, setTheme] = useState<Theme>(readTheme);
   const [version, setVersion] = useState('');
   const [rootPath, setRootPath] = useState('');
   const [scope, setScope] = useState<ItemScope>('folders');
@@ -51,16 +60,27 @@ export default function App() {
   const [ambiguous, setAmbiguous] = useState(false);
   const [outlierMode, setOutlierMode] = useState<'bucket' | 'inline'>('bucket');
   const [level, setLevel] = useState<VerificationLevel>('verification');
+  const [depth, setDepth] = useState<Depth>({ mode: 'from', level: 1, source: 'auto' });
   const [scan, setScan] = useState<ScanResult | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [filter, setFilter] = useState('');
+  const [view, setView] = useState<ViewMode>('tree');
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [tab, setTab] = useState<'workspace' | 'history'>('workspace');
   const [busy, setBusy] = useState<Busy>(null);
   const [progress, setProgress] = useState<ApplyProgress | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
-  const [lastResult, setLastResult] = useState<RenameResult | null>(null);
   const [runs, setRuns] = useState<RunInfo[]>([]);
   const [runsLoading, setRunsLoading] = useState(false);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      localStorage.setItem('renamer-theme', theme);
+    } catch {
+      // A locked-down profile is not a reason to break the switch.
+    }
+  }, [theme]);
 
   useEffect(() => {
     void window.renamer.getAppVersion().then(setVersion).catch(() => setVersion(''));
@@ -68,8 +88,21 @@ export default function App() {
 
   useEffect(() => window.renamer.onApplyProgress(setProgress), []);
 
+  /**
+   * Scan unbounded, then bound what is offered.
+   *
+   * Traversal has to be unbounded even when only a deep level is renamed,
+   * because the shallow ancestors are containers and the deeper items are
+   * context. Bounding the scan instead would make the stepper require a
+   * rescan, so the window is applied here, in the one shared predicate.
+   */
   const runScan = useCallback(
-    async (target: string, activePattern: string, activeScope: ItemScope) => {
+    async (
+      target: string,
+      activePattern: string,
+      activeScope: ItemScope,
+      depthState: Depth,
+    ) => {
       setBusy('scan');
       setNotice(null);
       try {
@@ -78,15 +111,52 @@ export default function App() {
           pattern: activePattern.trim() || undefined,
           scope: activeScope,
         });
+
+        // Learn the level only while the level is still the app's guess. A
+        // manual or example-derived level is a decision and must survive a
+        // rescan.
+        let nextDepth = depthState;
+        if (depthState.source === 'auto' || depthState.source === 'scan') {
+          const winner = dominantDepth(depthCounts(result.items));
+          if (winner === null) {
+            const hasMatches = result.items.some((item) => item.matched);
+            nextDepth = { ...depthState, source: hasMatches ? 'manual' : 'auto' };
+          } else {
+            nextDepth = { ...depthState, level: winner, source: 'scan' };
+          }
+        }
+
+        const blocked = new Set(
+          [...result.collisions, ...result.existing].map((item) => item.oldPath),
+        );
+
+        setDepth(nextDepth);
         setScan(result);
-        setSelected(safePaths(result));
+        setSelected(
+          new Set(
+            result.items
+              .filter(
+                (item) =>
+                  isSelectable(item, blocked) &&
+                  withinDepth(item.depth, nextDepth.level, nextDepth.mode),
+              )
+              .map((item) => item.oldPath),
+          ),
+        );
+        setExpanded(
+          new Set(expandableKeys(buildTree(result.rootPath, result.items), 2)),
+        );
+
         if (result.error) {
           setNotice({ kind: 'error', text: result.error });
         } else if (result.items.length === 0) {
           setNotice({ kind: 'warn', text: 'Nothing found in that folder.' });
         }
       } catch (cause) {
-        setNotice({ kind: 'error', text: cause instanceof Error ? cause.message : String(cause) });
+        setNotice({
+          kind: 'error',
+          text: cause instanceof Error ? cause.message : String(cause),
+        });
       } finally {
         setBusy(null);
       }
@@ -94,14 +164,51 @@ export default function App() {
     [],
   );
 
+  const openFolder = useCallback(
+    async (picked: string) => {
+      // A new folder means a new shape; go back to learning the level.
+      const fresh: Depth = { ...depth, source: 'auto' };
+
+      setRootPath(picked);
+      setScan(null);
+      setSelected(new Set());
+      setExpanded(new Set());
+      setDepth(fresh);
+      await runScan(picked, pattern, scope, fresh);
+    },
+    [depth, pattern, scope, runScan],
+  );
+
   const pickFolder = async () => {
     const picked = await window.renamer.pickFolder();
     if (!picked) return;
-    setRootPath(picked);
-    setScan(null);
-    setLastResult(null);
-    setSelected(new Set());
-    await runScan(picked, pattern, scope);
+    await openFolder(picked);
+  };
+
+  // Dev-only hook for the UI probe: opens a folder without the native picker.
+  // Vite replaces import.meta.env.DEV with false in a production build, so the
+  // block is dropped from the shipped bundle.
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    const testWindow = window as typeof window & {
+      __renamerOpenFolder?: (path: string) => Promise<void>;
+    };
+    testWindow.__renamerOpenFolder = openFolder;
+    return () => {
+      delete testWindow.__renamerOpenFolder;
+    };
+  }, [openFolder]);
+
+  const rescan = () => {
+    if (!rootPath) return;
+    void runScan(rootPath, pattern, scope, depth);
+  };
+
+  // Scope is a scan parameter, so changing it must not leave a preview that
+  // was built under the old one. Depth is not: it is applied to the result.
+  const changeScope = (next: ItemScope) => {
+    setScope(next);
+    if (rootPath) void runScan(rootPath, pattern, next, depth);
   };
 
   const inferRule = async () => {
@@ -110,26 +217,33 @@ export default function App() {
 
     setBusy('rule');
     try {
+      let chosen: string | null = null;
       const single = await window.renamer.generateRule(filled[0]);
       if (single) {
-        setPattern(single);
-        setInferred(single);
-        setAmbiguous(false);
+        chosen = single;
+      } else if (filled.length >= 2) {
+        chosen = await window.renamer.generateRuleFromExamples(filled);
+      }
+
+      if (!chosen) {
+        setInferred(null);
+        setAmbiguous(true);
         return;
       }
 
-      if (filled.length >= 2) {
-        const multi = await window.renamer.generateRuleFromExamples(filled);
-        if (multi) {
-          setPattern(multi);
-          setInferred(multi);
-          setAmbiguous(false);
-          return;
-        }
-      }
+      setPattern(chosen);
+      setInferred(chosen);
+      setAmbiguous(false);
 
-      setInferred(null);
-      setAmbiguous(true);
+      // A path-shaped example carries a real level. A bare name cannot say
+      // where it lives, so it leaves the window alone.
+      const fromExample = depthFromExample(filled[0].current, rootPath);
+      const nextDepth: Depth =
+        fromExample !== null ? { ...depth, level: fromExample, source: 'example' } : depth;
+      if (fromExample !== null) setDepth(nextDepth);
+
+      // A new rule with an old preview would be a lie; rescan it.
+      if (rootPath) await runScan(rootPath, chosen, scope, nextDepth);
     } finally {
       setBusy(null);
     }
@@ -165,57 +279,101 @@ export default function App() {
     });
   };
 
-  const toggle = (oldPath: string) => {
+  const setMany = (items: RenameItem[], want: boolean) => {
     setSelected((previous) => {
       const next = new Set(previous);
-      if (next.has(oldPath)) next.delete(oldPath);
-      else next.add(oldPath);
-      return next;
-    });
-  };
-
-  const filtered = useMemo(() => {
-    const needle = filter.trim().toLowerCase();
-    return (scan?.items ?? []).filter((item) => matchesFilter(item, needle));
-  }, [scan, filter]);
-
-  const bucket = useMemo(() => filtered.filter((item) => !item.matched), [filtered]);
-  const mainRows = useMemo(
-    () => (outlierMode === 'inline' ? filtered : filtered.filter((item) => item.matched)),
-    [filtered, outlierMode],
-  );
-
-  const readyCount = scan?.items.filter((item) => item.status === 'PENDING' && item.matched).length ?? 0;
-  const outlierCount = scan?.items.filter((item) => !item.matched).length ?? 0;
-  const blockedCount = scan?.items.filter((item) => item.status === 'FAILED').length ?? 0;
-
-  const setAll = (checked: boolean, rows: RenameItem[]) => {
-    const togglable = rows.filter((item) => item.status !== 'FAILED' && item.matched);
-    setSelected((previous) => {
-      const next = new Set(previous);
-      for (const item of togglable) {
-        if (checked) next.add(item.oldPath);
+      for (const item of items) {
+        if (want) next.add(item.oldPath);
         else next.delete(item.oldPath);
       }
       return next;
     });
   };
 
+  const toggleOne = (item: RenameItem) => {
+    setSelected((previous) => {
+      const next = new Set(previous);
+      if (next.has(item.oldPath)) next.delete(item.oldPath);
+      else next.add(item.oldPath);
+      return next;
+    });
+  };
+
+  const blocked = useMemo(
+    () =>
+      new Set(
+        [...(scan?.collisions ?? []), ...(scan?.existing ?? [])].map((item) => item.oldPath),
+      ),
+    [scan],
+  );
+
+  const plan: Plan = useMemo(
+    () => ({
+      blocked,
+      selected,
+      depthLevel: depth.level,
+      depthMode: depth.mode,
+    }),
+    [blocked, selected, depth],
+  );
+
+  const inWindow = useMemo(
+    () =>
+      scan
+        ? scan.items.filter((item) => withinDepth(item.depth, depth.level, depth.mode))
+        : [],
+    [scan, depth],
+  );
+
+  const needle = filter.trim().toLowerCase();
+  const visible = useMemo(
+    () => inWindow.filter((item) => matchesFilter(item, needle)),
+    [inWindow, needle],
+  );
+  const targets = useMemo(() => visible.filter((item) => isTarget(item, plan)), [visible, plan]);
+  const outliers = useMemo(() => visible.filter((item) => !item.matched), [visible]);
+
+  /** Everything the window admits, regardless of the filter. Drives the footer. */
+  const windowTargets = useMemo(
+    () => inWindow.filter((item) => isTarget(item, plan)),
+    [inWindow, plan],
+  );
+  const activeSelection = useMemo(
+    () => windowTargets.filter((item) => selected.has(item.oldPath)),
+    [windowTargets, selected],
+  );
+
+  const tree = useMemo(
+    () => (scan ? pruneTree(buildTree(scan.rootPath, scan.items), needle) : []),
+    [scan, needle],
+  );
+  const stats = useMemo(() => computeStats(tree, plan), [tree, plan]);
+
+  const toggleBranch = (node: TreeNode) => {
+    const want = boxState(node, stats, plan) !== 'on';
+    setMany(branchTargets(node, plan), want);
+  };
+
+  const readyCount = windowTargets.length;
+  const needCount = useMemo(() => inWindow.filter((item) => !item.matched).length, [inWindow]);
+  const failedCount = useMemo(
+    () => (scan ? scan.items.filter((item) => item.status === 'FAILED').length : 0),
+    [scan],
+  );
+  const conflictCount = (scan?.collisions.length ?? 0) + (scan?.existing.length ?? 0);
+
   const apply = async () => {
-    if (!scan) return;
-    const items = scan.items.filter((item) => selected.has(item.oldPath));
-    if (items.length === 0) return;
+    if (!scan || activeSelection.length === 0) return;
 
     setBusy('apply');
     setNotice(null);
-    setProgress({ done: 0, total: items.length, current: '' });
+    setProgress({ done: 0, total: activeSelection.length, current: '' });
     try {
-      const result = await window.renamer.apply({
+      const result: RenameResult = await window.renamer.apply({
         rootPath: scan.rootPath,
-        items,
+        items: activeSelection,
         verificationLevel: level,
       });
-      setLastResult(result);
 
       if (result.error) {
         setNotice({ kind: 'error', text: result.error });
@@ -233,16 +391,17 @@ export default function App() {
         setNotice({
           kind: 'ok',
           text: `Renamed ${count(result.renamedCount)} ${result.renamedCount === 1 ? 'item' : 'items'}. ${
-            result.verification
-              ? `Verified ${count(result.verification.checked)} — content intact. `
-              : ''
+            result.verification ? `Verified ${count(result.verification.checked)} — content intact. ` : ''
           }Undo script written.`,
         });
       }
 
-      await runScan(scan.rootPath, pattern, scope);
+      await runScan(scan.rootPath, pattern, scope, depth);
     } catch (cause) {
-      setNotice({ kind: 'error', text: cause instanceof Error ? cause.message : String(cause) });
+      setNotice({
+        kind: 'error',
+        text: cause instanceof Error ? cause.message : String(cause),
+      });
     } finally {
       setBusy(null);
       setProgress(null);
@@ -267,7 +426,6 @@ export default function App() {
     setNotice(null);
     try {
       const result = await window.renamer.revert({ logPath: run.logPath });
-      setLastResult(result);
       if (result.error) {
         setNotice({ kind: 'error', text: result.error });
       } else {
@@ -280,315 +438,389 @@ export default function App() {
       }
       if (rootPath) {
         await loadRuns(rootPath);
-        await runScan(rootPath, pattern, scope);
+        await runScan(rootPath, pattern, scope, depth);
       }
     } catch (cause) {
-      setNotice({ kind: 'error', text: cause instanceof Error ? cause.message : String(cause) });
+      setNotice({
+        kind: 'error',
+        text: cause instanceof Error ? cause.message : String(cause),
+      });
     } finally {
       setBusy(null);
     }
   };
 
-  const noticeTone =
-    notice?.kind === 'error'
-      ? 'border-red-500/40 bg-red-500/10 text-red-200'
-      : notice?.kind === 'warn'
-        ? 'border-amber-500/40 bg-amber-500/10 text-amber-100'
-        : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-100';
+  const pathMatch = /^([A-Za-z]:\\?)(.*)$/.exec(rootPath);
+  const drive = pathMatch?.[1] ?? '';
+  const rest = pathMatch?.[2] ?? rootPath;
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-200">
-      <header className="border-b border-slate-800 bg-slate-900/40">
-        <div className="mx-auto flex max-w-[1500px] flex-wrap items-center gap-3 px-5 py-3">
-          <div className="flex items-baseline gap-2">
-            <span className="text-[15px] font-semibold tracking-tight text-slate-100">Renamer</span>
-            <span className="text-[10px] font-medium uppercase tracking-[0.2em] text-emerald-400">
-              safe bulk rename
-            </span>
+    <div className="app">
+      <header>
+        <div className="brand">
+          <div className="mark" aria-hidden="true">
+            <MarkIcon />
           </div>
-
-          <div className="ml-auto flex items-center gap-2">
-            {rootPath && (
-              <button
-                type="button"
-                onClick={() => void window.renamer.revealPath(rootPath)}
-                className="max-w-[360px] truncate rounded-md border border-slate-700 bg-slate-950/60 px-2.5 py-1.5 font-mono text-[11px] text-slate-400 hover:text-slate-200"
-                title="Show this folder in Explorer"
-              >
-                {rootPath}
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => void pickFolder()}
-              disabled={busy !== null}
-              className="rounded-md bg-emerald-500 px-3 py-1.5 text-[12px] font-semibold text-slate-950 transition-colors hover:bg-emerald-400 disabled:opacity-50"
-            >
-              {rootPath ? 'Change folder' : 'Choose folder'}
-            </button>
-            {version && <span className="font-mono text-[10px] text-slate-600">v{version}</span>}
-          </div>
+          <span className="brand-name">Renamer</span>
+          {version && <span className="ver">v{version}</span>}
         </div>
-      </header>
 
-      <div className="mx-auto grid max-w-[1500px] gap-4 px-5 py-4 lg:grid-cols-[340px_1fr]">
-        <aside className="space-y-3">
-          <ScopePicker value={scope} onChange={setScope} disabled={busy !== null} />
-          <RulePanel
-            mode={ruleMode}
-            onMode={setRuleMode}
-            pattern={pattern}
-            onPattern={setPattern}
-            examples={examples}
-            onExamples={setExamples}
-            onInfer={() => void inferRule()}
-            inferred={inferred}
-            ambiguous={ambiguous}
-            busy={busy !== null}
-          />
-          <LevelPicker value={level} onChange={setLevel} disabled={busy !== null} />
+        <button
+          type="button"
+          className="path"
+          disabled={!rootPath}
+          title={rootPath ? 'Show this folder in Explorer' : 'No folder chosen yet'}
+          onClick={() => {
+            if (rootPath) void window.renamer.revealPath(rootPath);
+          }}
+        >
+          <FolderChipIcon />
+          <span>
+            {rootPath ? (
+              <>
+                {drive}
+                <span className="dim">{rest}</span>
+              </>
+            ) : (
+              <span className="dim">Pick a folder</span>
+            )}
+          </span>
+        </button>
 
-          <Section
-            title="Show non-matching"
-            hint="Items the rule cannot explain. They are never renamed unless you edit them."
-          >
-            <Segmented<'bucket' | 'inline'>
-              value={outlierMode}
-              onChange={setOutlierMode}
-              options={[
-                { value: 'bucket', label: 'Bucket', hint: 'Separate "needs attention" list' },
-                { value: 'inline', label: 'Inline', hint: 'Highlighted in the main table' },
-              ]}
-            />
-          </Section>
+        <div className="grow" />
 
+        <div className="switch" role="group" aria-label="Palette">
           <button
             type="button"
-            onClick={() => void runScan(rootPath, pattern, scope)}
-            disabled={!rootPath || busy !== null}
-            className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-[12.5px] font-semibold text-slate-200 hover:border-emerald-500/50 hover:text-emerald-200 disabled:cursor-not-allowed disabled:opacity-40"
+            aria-pressed={theme === 'paper'}
+            onClick={() => setTheme('paper')}
           >
-            {busy === 'scan' ? 'Scanning…' : 'Scan again'}
+            Paper
           </button>
-        </aside>
+          <button
+            type="button"
+            aria-pressed={theme === 'darkroom'}
+            onClick={() => setTheme('darkroom')}
+          >
+            Darkroom
+          </button>
+        </div>
 
-        <main className="min-w-0">
-          <div className="mb-3 flex items-center gap-1 rounded-lg bg-slate-900/60 p-1 ring-1 ring-slate-800">
-            {(
-              [
-                ['workspace', 'Workspace'],
-                ['history', 'Undo history'],
-              ] as const
-            ).map(([value, label]) => (
+        <button
+          type="button"
+          className="ghost"
+          disabled={busy !== null}
+          onClick={() => void pickFolder()}
+        >
+          {rootPath ? 'Change folder' : 'Choose folder'}
+        </button>
+      </header>
+
+      <div className="body">
+        <Rail
+          scope={scope}
+          onScope={changeScope}
+          ruleMode={ruleMode}
+          onRuleMode={setRuleMode}
+          pattern={pattern}
+          onPattern={setPattern}
+          examples={examples}
+          onExamples={setExamples}
+          onInfer={() => void inferRule()}
+          inferred={inferred}
+          ambiguous={ambiguous}
+          depthMode={depth.mode}
+          depthLevel={depth.level}
+          depthSource={depth.source}
+          onDepthMode={(mode) =>
+            setDepth((previous) => ({ ...previous, mode, source: 'manual' }))
+          }
+          onDepthStep={(delta) =>
+            setDepth((previous) => ({
+              ...previous,
+              level: Math.min(MAX_LEVEL, Math.max(1, previous.level + delta)),
+              source: 'manual',
+            }))
+          }
+          safety={level}
+          onSafety={setLevel}
+          outlierMode={outlierMode}
+          onOutlierMode={setOutlierMode}
+          busy={busy !== null}
+        />
+
+        <main>
+          <div className="head">
+            <div>
+              <h1>{tab === 'workspace' ? 'Preview' : 'History'}</h1>
+              <p>
+                {tab === 'workspace' ? (
+                  rootPath ? (
+                    <>
+                      <b>{count(readyCount)}</b> targets · {rootPath}
+                    </>
+                  ) : (
+                    <>no folder scanned</>
+                  )
+                ) : (
+                  <>Undo any run from its journal</>
+                )}
+              </p>
+            </div>
+
+            <div className="tabs" role="tablist" aria-label="Section">
               <button
-                key={value}
                 type="button"
-                onClick={() => setTab(value)}
-                className={[
-                  'rounded-md px-3 py-1.5 text-[12px] font-medium transition-colors',
-                  tab === value
-                    ? 'bg-slate-800 text-slate-100'
-                    : 'text-slate-400 hover:text-slate-200',
-                ].join(' ')}
+                role="tab"
+                aria-selected={tab === 'workspace'}
+                onClick={() => setTab('workspace')}
               >
-                {label}
+                Preview
               </button>
-            ))}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'history'}
+                onClick={() => setTab('history')}
+              >
+                Undo history
+              </button>
+            </div>
+
             {tab === 'workspace' && scan && (
-              <div className="ml-auto flex flex-wrap items-center gap-1.5 pr-1 text-[10.5px]">
-                <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-emerald-300">
-                  {count(readyCount)} ready
+              <div className="counts">
+                <span className="count ok">
+                  <i aria-hidden="true" />
+                  <em>{count(readyCount)}</em> ready
                 </span>
-                {outlierCount > 0 && (
-                  <span className="rounded-full bg-amber-500/10 px-2 py-0.5 text-amber-300">
-                    {count(outlierCount)} no match
+                {needCount > 0 && (
+                  <span className="count warn">
+                    <i aria-hidden="true" />
+                    <em>{count(needCount)}</em> need you
                   </span>
                 )}
-                {scan.collisions.length > 0 && (
-                  <span className="rounded-full bg-red-500/10 px-2 py-0.5 text-red-300">
-                    {count(scan.collisions.length)} collisions
-                  </span>
-                )}
-                {scan.existing.length > 0 && (
-                  <span className="rounded-full bg-red-500/10 px-2 py-0.5 text-red-300">
-                    {count(scan.existing.length)} targets exist
-                  </span>
-                )}
-                {blockedCount > 0 && (
-                  <span className="rounded-full bg-red-500/10 px-2 py-0.5 text-red-300">
-                    {count(blockedCount)} blocked
+                {conflictCount + failedCount > 0 && (
+                  <span className="count danger">
+                    <i aria-hidden="true" />
+                    <em>{count(conflictCount + failedCount)}</em> blocked
                   </span>
                 )}
               </div>
             )}
           </div>
 
-          {notice && (
-            <div className={`mb-3 rounded-lg border px-3 py-2 text-[12px] leading-5 ${noticeTone}`}>
-              {notice.text}
-            </div>
-          )}
+          <div className="stack">
+            {notice && <div className={`notice ${notice.kind}`}>{notice.text}</div>}
 
-          {tab === 'workspace' ? (
-            !scan ? (
-              <div className="flex h-[420px] flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-slate-800 text-center">
-                <p className="text-[14px] font-medium text-slate-300">Pick a folder to begin</p>
-                <p className="max-w-sm text-[12px] leading-5 text-slate-500">
-                  Nothing is touched until you press Rename. Every run writes a CSV journal and a
-                  PowerShell undo script into <span className="font-mono">_rename_logs</span>.
+            {tab === 'history' ? (
+              <div className="sheet history-sheet">
+                <HistoryPanel
+                  runs={runs}
+                  loading={runsLoading}
+                  busy={busy !== null}
+                  onRefresh={() => rootPath && void loadRuns(rootPath)}
+                  onRevert={(run) => void revert(run)}
+                  readRun={(logPath) => window.renamer.readRun({ logPath })}
+                />
+              </div>
+            ) : !scan ? (
+              <div className="empty" style={{ flex: 1, marginBottom: 0 }}>
+                <div className="empty-mark" aria-hidden="true">
+                  <MarkIcon />
+                </div>
+                <h2>Pick a folder to begin</h2>
+                <p>
+                  Renamer reads the names, shows exactly what it would do, and touches nothing
+                  until you press Rename. Every run writes a CSV journal and an undo script into{' '}
+                  <code>_rename_logs</code>.
                 </p>
-                <button
-                  type="button"
-                  onClick={() => void pickFolder()}
-                  className="mt-1 rounded-md bg-emerald-500 px-3 py-1.5 text-[12px] font-semibold text-slate-950 hover:bg-emerald-400"
-                >
+                <button type="button" className="primary" onClick={() => void pickFolder()}>
                   Choose folder
                 </button>
+                <ol className="empty-steps">
+                  <li>
+                    <b>1</b> Choose folder
+                  </li>
+                  <li>
+                    <b>2</b> Review the preview
+                  </li>
+                  <li>
+                    <b>3</b> Rename
+                  </li>
+                </ol>
               </div>
             ) : (
-              <div className="space-y-3">
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    value={filter}
-                    onChange={(event) => setFilter(event.target.value)}
-                    placeholder="Filter by name or path"
-                    spellCheck={false}
-                    className="min-w-[220px] flex-1 rounded-md border border-slate-700 bg-slate-950/70 px-2.5 py-1.5 text-[12px] text-slate-100 placeholder:text-slate-600 focus:border-emerald-500/60 focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setAll(true, mainRows)}
-                    className="rounded-md border border-slate-700 px-2.5 py-1.5 text-[11.5px] text-slate-300 hover:bg-slate-800"
-                  >
-                    Select all
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setAll(false, mainRows)}
-                    className="rounded-md border border-slate-700 px-2.5 py-1.5 text-[11.5px] text-slate-300 hover:bg-slate-800"
-                  >
-                    Clear
-                  </button>
-                </div>
-
-                {(scan.collisions.length > 0 || scan.existing.length > 0) && (
-                  <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-[11.5px] leading-5 text-red-200">
+              <>
+                {(conflictCount > 0 || failedCount > 0) && (
+                  <div className="notice error">
                     {scan.collisions.length > 0 &&
                       `${count(scan.collisions.length)} row(s) would land on the same name as another row. `}
                     {scan.existing.length > 0 &&
                       `${count(scan.existing.length)} target name(s) already exist on disk. `}
+                    {failedCount > 0 &&
+                      `${count(failedCount)} name(s) are not valid Windows names. `}
                     These rows are unticked — clear the conflict before renaming.
                   </div>
                 )}
 
-                <PreviewTable
-                  items={mainRows}
-                  selected={selected}
-                  onToggle={toggle}
-                  onToggleAll={(checked) => setAll(checked, mainRows)}
-                  onEditName={(oldPath, newName) => {
-                    const item = scan.items.find((candidate) => candidate.oldPath === oldPath);
-                    if (item) editName(item, newName);
-                  }}
-                  rootPath={scan.rootPath}
-                  cap={MAX_ROWS}
-                  empty={
-                    outlierMode === 'bucket'
-                      ? 'No rows match the rule in this folder.'
-                      : 'Nothing to show.'
-                  }
-                />
-
-                {outlierMode === 'bucket' && bucket.length > 0 && (
-                  <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-2.5">
-                    <p className="px-1 pb-2 text-[11px] font-semibold uppercase tracking-[0.16em] text-amber-300/90">
-                      Needs attention · {count(bucket.length)}
-                    </p>
-                    <PreviewTable
-                      items={bucket}
-                      selected={selected}
-                      onToggle={toggle}
-                      onToggleAll={(checked) => setAll(checked, bucket)}
-                      onEditName={(oldPath, newName) => {
-                        const item = scan.items.find((candidate) => candidate.oldPath === oldPath);
-                        if (item) editName(item, newName);
-                      }}
-                      rootPath={scan.rootPath}
-                      cap={MAX_ROWS}
-                      empty="Nothing needs attention."
-                    />
+                <div className="bar">
+                  <div className="seg views" role="tablist" aria-label="View">
+                    {(['list', 'tree', 'diff', 'paths'] as const).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        role="tab"
+                        aria-selected={view === mode}
+                        onClick={() => setView(mode)}
+                      >
+                        {mode[0].toUpperCase() + mode.slice(1)}
+                      </button>
+                    ))}
                   </div>
+
+                  <label className="search">
+                    <SearchIcon />
+                    <input
+                      type="search"
+                      placeholder="Filter"
+                      aria-label="Filter"
+                      spellCheck={false}
+                      value={filter}
+                      onChange={(event) => setFilter(event.target.value)}
+                    />
+                  </label>
+
+                  <span className="mode-note">{VIEW_NOTES[view]}</span>
+
+                  <div className="bar-right">
+                    <button
+                      type="button"
+                      className="quiet"
+                      disabled={busy !== null}
+                      onClick={rescan}
+                    >
+                      {busy === 'scan' ? 'Scanning…' : 'Rescan'}
+                    </button>
+                    <button
+                      type="button"
+                      className="quiet"
+                      title="Select every target the depth window admits"
+                      disabled={busy !== null || windowTargets.length === 0}
+                      onClick={() => setMany(windowTargets, true)}
+                    >
+                      Select all
+                    </button>
+                    <button
+                      type="button"
+                      className="quiet"
+                      disabled={busy !== null || activeSelection.length === 0}
+                      onClick={() => setMany(windowTargets, false)}
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+
+                <div className="sheet">
+                  <PreviewViews
+                    view={view}
+                    tree={tree}
+                    targets={targets}
+                    outliers={outliers}
+                    inline={outlierMode === 'inline'}
+                    plan={plan}
+                    stats={stats}
+                    expanded={expanded}
+                    rootPath={scan.rootPath}
+                    onToggleItem={toggleOne}
+                    onToggleBranch={toggleBranch}
+                    onToggleRow={toggleOne}
+                    onExpand={(key) =>
+                      setExpanded((previous) => {
+                        const next = new Set(previous);
+                        if (next.has(key)) next.delete(key);
+                        else next.add(key);
+                        return next;
+                      })
+                    }
+                    onEdit={editName}
+                    onSetMany={setMany}
+                  />
+                </div>
+              </>
+            )}
+          </div>
+
+          {tab === 'workspace' && scan && (
+            <>
+              {outlierMode === 'bucket' && (
+                <Bucket items={outliers} busy={busy !== null} onEdit={editName} />
+              )}
+
+              <div className="footer">
+                {busy === 'apply' && progress ? (
+                  <div className="progress">
+                    <div className="progress-label">
+                      <span>
+                        {progress.done >= progress.total
+                          ? 'Verifying contents…'
+                          : progress.current
+                            ? `Renaming ${progress.current}`
+                            : 'Starting…'}
+                      </span>
+                      <span>
+                        {count(progress.done)} / {count(progress.total)}
+                      </span>
+                    </div>
+                    <div
+                      className="progress-track"
+                      role="progressbar"
+                      aria-valuemin={0}
+                      aria-valuemax={progress.total}
+                      aria-valuenow={progress.done}
+                    >
+                      <div
+                        className="progress-fill"
+                        style={{
+                          width: `${
+                            progress.total === 0
+                              ? 0
+                              : Math.min(100, (progress.done / progress.total) * 100)
+                          }%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <span className="lede">
+                    <b>{count(activeSelection.length)}</b> of {count(windowTargets.length)} selected
+                    <small>
+                      {level === 'deep'
+                        ? 'Deep MD5'
+                        : level === 'verification'
+                          ? 'Verified'
+                          : 'Standard'}{' '}
+                      · journal and undo script are written before the first rename.
+                    </small>
+                  </span>
                 )}
 
-                <div className="sticky bottom-0 flex flex-wrap items-center gap-3 rounded-xl border border-slate-800 bg-slate-900/95 px-3 py-2.5 backdrop-blur">
-                  {busy === 'apply' && progress && (
-                    <div className="w-full">
-                      <div className="mb-1 flex items-center justify-between gap-3 text-[10.5px] text-slate-400">
-                        <span className="truncate">
-                          {progress.done >= progress.total
-                            ? 'Verifying contents…'
-                            : progress.current
-                              ? `Renaming ${progress.current}`
-                              : 'Starting…'}
-                        </span>
-                        <span className="shrink-0 font-mono text-slate-500">
-                          {count(progress.done)} / {count(progress.total)}
-                        </span>
-                      </div>
-                      <div
-                        className="h-1 overflow-hidden rounded-full bg-slate-800"
-                        role="progressbar"
-                        aria-valuemin={0}
-                        aria-valuemax={progress.total}
-                        aria-valuenow={progress.done}
-                      >
-                        <div
-                          className="h-full rounded-full bg-emerald-500 transition-[width] duration-150"
-                          style={{
-                            width: `${
-                              progress.total === 0
-                                ? 0
-                                : Math.min(100, (progress.done / progress.total) * 100)
-                            }%`,
-                          }}
-                        />
-                      </div>
-                    </div>
-                  )}
-                  <div className="text-[12px] text-slate-400">
-                    <span className="font-semibold text-slate-100">{count(selected.size)}</span>{' '}
-                    selected ·{' '}
-                    {level === 'deep' ? 'Deep MD5' : level === 'verification' ? 'Verified' : 'Standard'}
-                    {lastResult && !lastResult.error && (
-                      <span className="text-slate-600">
-                        {' '}
-                        · last run renamed {count(lastResult.renamedCount)}
-                      </span>
-                    )}
-                  </div>
+                <div className="grow" />
 
-                  <button
-                    type="button"
-                    onClick={() => void apply()}
-                    disabled={selected.size === 0 || busy !== null}
-                    className="ml-auto rounded-md bg-emerald-500 px-4 py-2 text-[12.5px] font-semibold text-slate-950 transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-400"
-                  >
-                    {busy === 'apply'
-                      ? 'Renaming…'
-                      : `Rename ${count(selected.size)} ${selected.size === 1 ? 'item' : 'items'}`}
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={activeSelection.length === 0 || busy !== null}
+                  onClick={() => void apply()}
+                >
+                  {busy === 'apply'
+                    ? 'Renaming…'
+                    : `Rename ${count(activeSelection.length)} ${
+                        activeSelection.length === 1 ? 'item' : 'items'
+                      }`}
+                </button>
               </div>
-            )
-          ) : (
-            <HistoryPanel
-              runs={runs}
-              loading={runsLoading}
-              busy={busy !== null}
-              onRefresh={() => rootPath && void loadRuns(rootPath)}
-              onRevert={(run) => void revert(run)}
-              readRun={(logPath) => window.renamer.readRun({ logPath })}
-            />
+            </>
           )}
         </main>
       </div>

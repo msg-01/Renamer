@@ -24,6 +24,12 @@ export interface RenameItem {
   type: ItemType;
   status: RenameStatus;
   /**
+   * 1-based level below the scan root. The root itself is level 0 and is never
+   * a candidate. Items read back from a journal carry 0 because the journal
+   * does not record the scan root.
+   */
+  depth: number;
+  /**
    * False when the pattern did not match this item.
    *
    * Outliers are deliberately kept in the result (never silently dropped) so

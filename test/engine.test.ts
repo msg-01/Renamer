@@ -3,6 +3,7 @@ import path from 'path';
 import os from 'os';
 import assert from 'assert';
 import { Renamer, describeNameProblem } from '../src/main/renamer.ts';
+import { dominantDepth, withinDepth } from '../src/shared/depth.ts';
 
 const HASH_RULE = '^(?<base>.+)_[0-9a-f]{6}$';
 
@@ -146,14 +147,25 @@ async function main() {
   check('all items surfaced', items.length, 11);
   check('matched', items.filter((i) => i.matched).length, 6);
   check('types present', [...new Set(items.map((i) => i.type))].sort(), ['directory', 'file']);
+  check('every item reports its level', [...new Set(items.map((i) => i.depth))].sort(), [1, 2, 3]);
+  check(
+    'a nested folder is level 2',
+    items.find((i) => i.oldName === 'Chapter 9_aa11bb')?.depth,
+    2,
+  );
+  check(
+    'a file inside it is level 3',
+    items.find((i) => i.oldName === 'deep_cc22dd.jpg')?.depth,
+    3,
+  );
 
   console.log('\n=== 7. collision detection ===');
 
   const at = path.join(dir, 'x');
   const collisions = Renamer.checkCollisions([
-    { oldPath: at, newName: 'same', oldName: 'a', type: 'file', status: 'PENDING', matched: true },
-    { oldPath: at, newName: 'SAME', oldName: 'b', type: 'file', status: 'PENDING', matched: true },
-    { oldPath: at, newName: 'same', oldName: 'c', type: 'file', status: 'SKIPPED', matched: false },
+    { oldPath: at, newName: 'same', oldName: 'a', type: 'file', status: 'PENDING', matched: true, depth: 0 },
+    { oldPath: at, newName: 'SAME', oldName: 'b', type: 'file', status: 'PENDING', matched: true, depth: 0 },
+    { oldPath: at, newName: 'same', oldName: 'c', type: 'file', status: 'SKIPPED', matched: false, depth: 0 },
   ]).collisions;
   check('case-insensitive collision detected', collisions.length, 1);
   check('outliers cannot collide', collisions[0]?.oldName, 'b');
@@ -483,6 +495,31 @@ async function main() {
     depthMode: 'only',
   });
   check('a fractional level floors to an integer', fracDepth.map((i) => i.oldName), ['Chapter 9_aa11bb']);
+
+  check('from level 2 returns only levels 2 and deeper', from2.every((i) => i.depth >= 2), true);
+  check('only level 2 returns exactly depth 2', [...new Set(only2.map((i) => i.depth))], [2]);
+
+  console.log('\n=== 18. the depth rule is one shared definition ===');
+
+  check(
+    'no window admits every level',
+    [1, 2, 3].map((l) => withinDepth(l, undefined)),
+    [true, true, true],
+  );
+  check(
+    'from 2 admits 2 and deeper',
+    [1, 2, 3].map((l) => withinDepth(l, 2, 'from')),
+    [false, true, true],
+  );
+  check(
+    'only 2 admits just 2',
+    [1, 2, 3].map((l) => withinDepth(l, 2, 'only')),
+    [false, true, false],
+  );
+  check('level 0 means no window', withinDepth(1, 0), true);
+  check('dominant depth picks the busiest level', dominantDepth(new Map([[1, 2], [3, 9]])), 3);
+  check('a tie is not guessed', dominantDepth(new Map([[2, 4], [3, 4]])), null);
+  check('no matches means no suggestion', dominantDepth(new Map()), null);
 
   console.log(`\n${failures === 0 ? 'ALL TESTS PASSED' : `${failures} TEST(S) FAILED`}`);
   process.exit(failures === 0 ? 0 : 1);

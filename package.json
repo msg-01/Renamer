@@ -14,6 +14,7 @@
     "pack": "npm run build && electron-builder --win --dir",
     "dist": "npm run build && electron-builder --win",
     "typecheck": "tsc --noEmit",
+    "icon": "electron scripts/build-icon.cjs",
     "test": "node --experimental-strip-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON test/engine.test.ts"
   },
   "build": {
@@ -31,6 +32,7 @@
     "asar": true,
     "npmRebuild": false,
     "win": {
+      "icon": "build/icon.ico",
       "target": [
         {
           "target": "nsis",

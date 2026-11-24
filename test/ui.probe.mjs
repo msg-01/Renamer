@@ -1,0 +1,492 @@
+/**
+ * Drives the real interface over CDP and reports what it rendered.
+ *
+ * Development builds only: it uses the `__renamerOpenFolder` hook, which Vite
+ * compiles out of a production bundle. Launch the app first:
+ *
+ *   npm run dev -- --remoteDebuggingPort 9222
+ *   node test/ui.probe.mjs
+ *
+ * Env: RENAMER_CDP_PORT (default 9222), RENAMER_SANDBOX (required),
+ *      RENAMER_SHOT_DIR (optional, saves PNGs).
+ */
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
+const PORT = Number(process.env.RENAMER_CDP_PORT ?? 9222);
+const SANDBOX =
+  process.env.RENAMER_SANDBOX ?? path.join(os.tmpdir(), 'renamer-ui-sandbox');
+const SHOT_DIR = process.env.RENAMER_SHOT_DIR;
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * A small library shaped like the real one: hashed chapter folders three
+ * levels down, an ancestor that must stay a container, a protected title, and
+ * a couple of outliers.
+ */
+async function makeSandbox() {
+  const series = path.join(SANDBOX, 'Team X (AR)', 'Damn Reincarnation');
+  const chapters = [
+    'الفصل 1 - DR 1_a1b2c3',
+    'الفصل 2 - DR 2_d4e5f6',
+    'الفصل 3 - DR 3_aa11bb',
+  ];
+
+  await rm(SANDBOX, { recursive: true, force: true });
+  for (const chapter of chapters) {
+    await mkdir(path.join(series, chapter), { recursive: true });
+  }
+
+  await writeFile(path.join(series, 'notes.txt'), 'notes');
+  await writeFile(path.join(series, chapters[0], 'page_01_a1b2c3.png'), 'png');
+  await writeFile(path.join(series, chapters[0], 'page_02_d4e5f6.png'), 'png');
+  await writeFile(path.join(series, chapters[0], 'cover.png'), 'png');
+
+  await mkdir(path.join(SANDBOX, 'For Sale_ Fallen Lady, Never Used'), { recursive: true });
+
+  const other = path.join(SANDBOX, 'Other Series', 'Chapter 1_bb5ec6');
+  await mkdir(other, { recursive: true });
+  await writeFile(path.join(other, 'x_cc22dd.jpg'), 'jpg');
+}
+
+
+async function findTarget() {
+  for (let attempt = 0; attempt < 80; attempt++) {
+    try {
+      const response = await fetch(`http://127.0.0.1:${PORT}/json/list`);
+      const targets = await response.json();
+      const pages = targets.filter(
+        (target) => target.type === 'page' && target.webSocketDebuggerUrl,
+      );
+      const page = pages.find((target) => !target.url.startsWith('about:')) ?? pages[0];
+      if (page) return page;
+    } catch {
+      // Debugger not up yet.
+    }
+    await sleep(250);
+  }
+  throw new Error('No CDP page target appeared');
+}
+
+function connect(url) {
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(url);
+    const pending = new Map();
+    const events = [];
+    let nextId = 1;
+
+    socket.addEventListener('message', (event) => {
+      const message = JSON.parse(event.data);
+      if (!message.id) {
+        events.push(message);
+        return;
+      }
+      const entry = pending.get(message.id);
+      if (!entry) return;
+      pending.delete(message.id);
+      if (message.error) entry.reject(new Error(message.error.message));
+      else entry.resolve(message.result);
+    });
+
+    socket.addEventListener('error', () => reject(new Error('CDP socket failed')));
+
+    socket.addEventListener('open', () => {
+      resolve({
+        events,
+        send(method, params) {
+          const id = nextId++;
+          socket.send(JSON.stringify({ id, method, params }));
+          return new Promise((res, rej) => pending.set(id, { resolve: res, reject: rej }));
+        },
+        close: () => socket.close(),
+      });
+    });
+  });
+}
+
+async function evaluate(cdp, expression) {
+  const result = await cdp.send('Runtime.evaluate', {
+    expression,
+    awaitPromise: true,
+    returnByValue: true,
+  });
+  if (result.exceptionDetails) {
+    throw new Error(
+      result.exceptionDetails.exception?.description ??
+        result.exceptionDetails.text ??
+        'evaluation threw',
+    );
+  }
+  return result.result.value;
+}
+
+async function waitFor(cdp, expression, attempts = 80) {
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    try {
+      if (await evaluate(cdp, expression)) return true;
+    } catch {
+      // The page navigated and the execution context is gone; retry.
+    }
+    await sleep(250);
+  }
+  return false;
+}
+
+const READ = `(() => {
+  const q = (s) => document.querySelector(s);
+  const text = (s) => q(s)?.textContent?.replace(/\\s+/g, ' ').trim() ?? null;
+  const sheet = q('.sheet');
+  const rail = q('.rail');
+  const main = q('main');
+  const footer = q('.footer');
+  const depthSection = q('.stepper')?.closest('section');
+  const rows = [...document.querySelectorAll('.trow')].map((row) => ({
+    name: row.querySelector('.tname')?.textContent ?? null,
+    after: row.querySelector('.tnew')?.textContent ?? null,
+    ctx: row.querySelector('.ctxlabel')?.textContent ?? null,
+    box: row.querySelector('input.box')?.dataset.state ?? null,
+    count: row.querySelector('.tcount')?.textContent ?? null,
+  }));
+  return {
+    theme: document.documentElement?.dataset?.theme ?? null,
+    level: text('.lvl b'),
+    depthNote: depthSection?.querySelector('.depth-note')?.textContent?.replace(/\\s+/g, ' ').trim() ?? null,
+    depthHint: depthSection?.querySelector('.hint')?.textContent?.replace(/\\s+/g, ' ').trim() ?? null,
+    counts: [...document.querySelectorAll('.count')].map((c) => c.textContent.replace(/\\s+/g, ' ').trim()),
+    headTargets: text('.head p b'),
+    headerBox: q('.tree-head input.box')?.dataset.state ?? null,
+    rows,
+    rowCount: rows.length,
+    footer: (() => {
+      const lede = q('.footer .lede');
+      if (!lede) return null;
+      const number = lede.querySelector('b')?.textContent ?? '';
+      const tail = [...lede.childNodes]
+        .filter((node) => node.nodeType === 3)
+        .map((node) => node.textContent)
+        .join(' ');
+      return (number + ' ' + tail).replace(/\\s+/g, ' ').trim();
+    })(),
+    primary: text('.footer .primary'),
+    doc: {
+      iw: innerWidth,
+      ih: innerHeight,
+      sw: document.documentElement.scrollWidth,
+      sh: document.documentElement.scrollHeight,
+    },
+    sheet: sheet
+      ? { clientH: sheet.clientHeight, scrollH: sheet.scrollHeight, overflowY: getComputedStyle(sheet).overflowY }
+      : null,
+    rail: rail
+      ? { clientH: rail.clientHeight, scrollH: rail.scrollHeight, overflowY: getComputedStyle(rail).overflowY }
+      : null,
+    main: main
+      ? {
+          top: Math.round(main.getBoundingClientRect().top),
+          bottom: Math.round(main.getBoundingClientRect().bottom),
+          height: Math.round(main.getBoundingClientRect().height),
+        }
+      : null,
+    footerBottom: footer ? Math.round(footer.getBoundingClientRect().bottom) : null,
+    storedTheme: (() => { try { return localStorage.getItem('renamer-theme'); } catch { return null; } })(),
+  };
+})()`;
+
+const READ_FLAT = `(() => {
+  const q = (s) => document.querySelector(s);
+  const sheet = q('.sheet');
+  return {
+    listRows: document.querySelectorAll('tbody tr').length,
+    diffRows: document.querySelectorAll('.drow').length,
+    pathRows: document.querySelectorAll('.prow').length,
+    bucketRows: document.querySelectorAll('.bucket-row').length,
+    del: document.querySelectorAll('.dold del').length,
+    ins: document.querySelectorAll('.dnew ins').length,
+    plines: document.querySelectorAll('.prow .pline').length,
+    modeNote: q('.mode-note')?.textContent?.trim() ?? null,
+    sheetEmpty: q('.sheet-empty')?.textContent?.trim() ?? null,
+    historyEmpty: q('.hist-empty')?.textContent?.trim() ?? null,
+    historyRows: document.querySelectorAll('.hist-list > li').length,
+    sheet: sheet
+      ? { cw: sheet.clientWidth, sw: sheet.scrollWidth, ch: sheet.clientHeight, sh: sheet.scrollHeight }
+      : null,
+    doc: {
+      iw: innerWidth,
+      ih: innerHeight,
+      sw: document.documentElement.scrollWidth,
+      sh: document.documentElement.scrollHeight,
+    },
+  };
+})()`;
+
+let failures = 0;
+const check = (name, actual, expected) => {
+  const same = JSON.stringify(actual) === JSON.stringify(expected);
+  console.log(`  ${same ? 'PASS' : 'FAIL'}  ${name}`);
+  if (!same) {
+    console.log(`        expected ${JSON.stringify(expected)}`);
+    console.log(`        actual   ${JSON.stringify(actual)}`);
+    failures++;
+  }
+};
+
+async function shot(cdp, name) {
+  if (!SHOT_DIR) return;
+  await mkdir(SHOT_DIR, { recursive: true });
+  const { data } = await cdp.send('Page.captureScreenshot', { format: 'png' });
+  const file = path.join(SHOT_DIR, name);
+  await writeFile(file, Buffer.from(data, 'base64'));
+  console.log(`  shot  ${file}`);
+}
+
+async function main() {
+  const target = await findTarget();
+  const cdp = await connect(target.webSocketDebuggerUrl);
+  await cdp.send('Runtime.enable');
+  await cdp.send('Log.enable');
+
+  if (!(await waitFor(cdp, `Boolean(document.querySelector('.rail'))`))) {
+    throw new Error('The interface never mounted');
+  }
+
+  // Start from a known page, not from whatever an earlier run left behind.
+  // A content check alone is not enough: the previous document may already
+  // show the empty state, so wait for the navigation itself to land.
+  const before = await evaluate(cdp, `performance.timeOrigin`);
+  await cdp.send('Page.reload', { ignoreCache: false });
+  if (
+    !(await waitFor(
+      cdp,
+      `performance.timeOrigin !== ${JSON.stringify(before)}
+        && document.readyState === 'complete'
+        && Boolean(document.querySelector('.rail'))
+        && typeof window.__renamerOpenFolder === 'function'
+        && document.querySelector('.empty h2')?.textContent === 'Pick a folder to begin'`,
+    ))
+  ) {
+    throw new Error('The interface never mounted after reload');
+  }
+
+  console.log('\n=== first run ===');
+  const boot = await evaluate(cdp, READ);
+  check('no rows before a folder is chosen', boot.rowCount, 0);
+  check('no target count is invented', boot.headTargets, null);
+  check(
+    'the empty state asks for a folder',
+    await evaluate(cdp, `document.querySelector('.empty h2')?.textContent`),
+    'Pick a folder to begin',
+  );
+  check(
+    'nothing is offered before a scan',
+    await evaluate(cdp, `document.querySelectorAll('.box').length`),
+    0,
+  );
+
+  console.log('\n=== opening a sandbox through the dev hook ===');
+  await makeSandbox();
+  const opened = await evaluate(
+    cdp,
+    `window.__renamerOpenFolder(${JSON.stringify(SANDBOX)}).then(() => true)`,
+  );
+  check('folder opened', opened, true);
+  check('tree rendered', await waitFor(cdp, `document.querySelectorAll('.trow').length > 0`), true);
+  await sleep(400);
+
+  // Set the scope explicitly: the probe must not depend on state left behind
+  // by an earlier run.
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.seg button')].find((b) => b.textContent.trim() === 'Folders')?.click()`,
+  );
+  check(
+    'folders-only preview is ready',
+    await waitFor(cdp, `document.querySelector('.head p b')?.textContent === '3'`),
+    true,
+  );
+  await sleep(400);
+
+  const first = await evaluate(cdp, READ);
+  console.log('\nDIAG ' + JSON.stringify(first));
+
+  console.log('\n=== depth is learned, not guessed ===');
+  check('auto-detected level', first.level, '3');
+  check(
+    'hint says it learned from the scan',
+    first.depthHint,
+    'Learned from this scan: most matches sit at level 3.',
+  );
+  check('folders-only scope finds the chapter folders', first.headTargets, '3');
+
+  console.log('\n=== changing scope rescans, it does not lie ===');
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.seg button')].find((b) => b.textContent.trim() === 'Both')?.click()`,
+  );
+  check(
+    'preview refreshed under the new scope',
+    await waitFor(cdp, `document.querySelector('.head p b')?.textContent === '6'`),
+    true,
+  );
+  await sleep(400);
+
+  const both = await evaluate(cdp, READ);
+  console.log('\nDIAG ' + JSON.stringify(both));
+  check('targets in window', both.headTargets, '6');
+  check('everything in the window is ticked', both.headerBox, 'on');
+  check('footer agrees', both.footer, '6 of 6 selected');
+  check('outliers are counted', both.counts.includes('2 need you'), true);
+
+  console.log('\n=== ancestors are containers, not targets ===');
+  const containers = both.rows.filter((row) => row.ctx === 'container');
+  check('container count', containers.length, 3);
+  check('containers offer no checkbox', containers.map((row) => row.box), [null, null, null]);
+  check(
+    'the series folder is shown but not offered',
+    both.rows.find((row) => row.name === 'Team X (AR)')?.box,
+    null,
+  );
+  check(
+    'the target level is offered',
+    both.rows.find((row) => row.name === 'الفصل 1 - DR 1_a1b2c3')?.after,
+    'الفصل 1 - DR 1',
+  );
+  check(
+    'a parent folder outside the window is left alone',
+    both.rows.find((row) => row.name === 'Chapter 1_bb5ec6')?.ctx,
+    'left alone',
+  );
+  check(
+    'a protected title is left alone',
+    both.rows.find((row) => row.name === 'For Sale_ Fallen Lady, Never Used')?.ctx,
+    'left alone',
+  );
+  check(
+    'an outlier is labelled',
+    both.rows.find((row) => row.name === 'notes.txt')?.ctx,
+    'no match',
+  );
+  check(
+    'a file at the target level is a target',
+    both.rows.find((row) => row.name === 'x_cc22dd.jpg')?.after,
+    'x.jpg',
+  );
+
+  console.log('\n=== the sheet scrolls, the window does not ===');
+  check('no horizontal document overflow', both.doc.sw, both.doc.iw);
+  check('no vertical document overflow', both.doc.sh, both.doc.ih);
+  check('sheet owns its scrollbar', both.sheet?.overflowY, 'auto');
+  check('footer stays inside the window', (both.footerBottom ?? 0) <= both.doc.ih, true);
+  check('rail owns its scrollbar', both.rail?.overflowY, 'auto');
+
+  await shot(cdp, 'app-tree-paper.png');
+
+  console.log('\n=== tri-state: part of a folder selected ===');
+  await evaluate(
+    cdp,
+    `(() => {
+      const row = [...document.querySelectorAll('.trow')].find((r) =>
+        r.querySelector('.tname')?.textContent?.startsWith('الفصل 1'));
+      row?.querySelector('.ttwist')?.click();
+      return Boolean(row);
+    })()`,
+  );
+  await sleep(300);
+
+  const expanded = await evaluate(
+    cdp,
+    `(() => {
+      const row = [...document.querySelectorAll('.trow')].find(
+        (r) => r.querySelector('.tname')?.textContent === 'page_01_a1b2c3.png',
+      );
+      row?.querySelector('.tcell-check input')?.click();
+      return Boolean(row);
+    })()`,
+  );
+  check('a page row is reachable when expanded', expanded, true);
+  await sleep(400);
+
+  const partial = await evaluate(cdp, READ);
+  console.log('\nDIAG ' + JSON.stringify(partial));
+
+  const chapter = partial.rows.find((row) => row.name === 'الفصل 1 - DR 1_a1b2c3');
+  check('folder box shows partial', chapter?.box, 'part');
+  check('folder reports how much is in', chapter?.count, '2 of 3');
+  check('header box shows partial', partial.headerBox, 'part');
+  check('footer counts only the window', partial.footer, '5 of 6 selected');
+
+  await shot(cdp, 'app-tree-partial.png');
+
+  console.log('\n=== only level: deeper items are left alone ===');
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.seg button')].find((b) => b.textContent.trim() === 'Only level')?.click()`,
+  );
+  await sleep(400);
+
+  const only = await evaluate(cdp, READ);
+  console.log('\nDIAG ' + JSON.stringify(only));
+  check('depth note states the confinement', only.depthNote, 'Only level 3 is renamed; anything deeper is left alone.');
+  check('targets shrink to the level', only.headTargets, '4');
+  check('footer follows the window', only.footer, '4 of 4 selected');
+  check(
+    'a deeper page is now left alone',
+    only.rows.find((row) => row.name === 'page_01_a1b2c3.png')?.ctx,
+    'left alone',
+  );
+  check(
+    'the folder itself stays a target',
+    only.rows.find((row) => row.name === 'الفصل 1 - DR 1_a1b2c3')?.box,
+    'on',
+  );
+
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.seg button')].find((b) => b.textContent.trim() === 'From level')?.click()`,
+  );
+  await sleep(300);
+
+  console.log('\n=== the other direction ===');
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.switch button')].find((b) => b.textContent.trim() === 'Darkroom')?.click()`,
+  );
+  await sleep(400);
+
+  const dark = await evaluate(cdp, READ);
+  check('theme attribute follows the switch', dark.theme, 'darkroom');
+  check('theme choice is remembered', dark.storedTheme, 'darkroom');
+  check(
+    'dark palette is applied',
+    await evaluate(cdp, `getComputedStyle(document.body).backgroundColor`),
+    'rgb(14, 17, 16)',
+  );
+
+  await shot(cdp, 'app-tree-dark.png');
+
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.switch button')].find((b) => b.textContent.trim() === 'Paper')?.click()`,
+  );
+  await sleep(300);
+
+  const errors = cdp.events.filter(
+    (event) =>
+      event.method === 'Runtime.exceptionThrown' ||
+      (event.method === 'Log.entryAdded' && event.params?.entry?.level === 'error'),
+  );
+  check('no renderer errors', errors.length, 0);
+  if (errors.length > 0) {
+    for (const error of errors.slice(0, 5)) console.log('        ' + JSON.stringify(error.params));
+  }
+
+  cdp.close();
+  console.log(`\n${failures === 0 ? 'UI PROBE PASSED' : `${failures} UI CHECK(S) FAILED`}`);
+  process.exit(failures === 0 ? 0 : 1);
+}
+
+main().catch((error) => {
+  console.error('UI probe crashed:', error);
+  process.exit(1);
+});
