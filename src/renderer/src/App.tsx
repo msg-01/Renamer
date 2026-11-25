@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ApplyProgress,
   DepthMode,
@@ -12,6 +12,7 @@ import type {
   VerificationLevel,
 } from '../../shared/types';
 import { MAX_LEVEL, depthCounts, dominantDepth, withinDepth } from '../../shared/depth';
+import { checkBatch, type BatchProblem } from '../../shared/names';
 import { Bucket } from './components/Bucket';
 import { HistoryPanel } from './components/HistoryPanel';
 import { FolderChipIcon, MarkIcon, SearchIcon } from './components/Icons';
@@ -72,6 +73,14 @@ export default function App() {
   const [notice, setNotice] = useState<Notice | null>(null);
   const [runs, setRuns] = useState<RunInfo[]>([]);
   const [runsLoading, setRunsLoading] = useState(false);
+  /** Latest edit per row, so a slow target check cannot resurrect an old one. */
+  const editTicket = useRef(0);
+  /** The depth currently on screen; a scan resolves against the latest value. */
+  const depthRef = useRef(depth);
+  const applyDepth = useCallback((next: Depth) => {
+    depthRef.current = next;
+    setDepth(next);
+  }, []);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -105,6 +114,8 @@ export default function App() {
       keepNotice = false,
     ) => {
       setBusy('scan');
+      // Any in-flight edit check belongs to the preview this scan replaces.
+      editTicket.current += 1;
       // A rescan after apply/revert must not erase the run's own report.
       if (!keepNotice) setNotice(null);
       try {
@@ -134,15 +145,29 @@ export default function App() {
               source: hasMatches ? 'unclear' : 'auto',
             };
           } else {
-            nextDepth = { ...depthState, level: winner, source: 'scan' };
+            nextDepth = {
+              ...depthState,
+              level: Math.min(winner, MAX_LEVEL),
+              source: 'scan',
+            };
           }
         }
 
-        const blocked = new Set(
-          [...result.collisions, ...result.existing].map((item) => item.oldPath),
-        );
+        // The preview and apply must agree on what is blocked, so use the same
+        // batch rule main will run. `result.collisions` is only the engine's
+        // first-hit report; `checkBatch` names every affected row.
+        const blocked = new Set([
+          ...checkBatch(result.items).map((problem) => problem.oldPath),
+          ...result.existing.map((item) => item.oldPath),
+        ]);
 
-        setDepth(nextDepth);
+        // A step taken while the scan was in flight is the user's decision.
+        const latest = depthRef.current;
+        const stepped =
+          latest.level !== depthState.level || latest.source !== depthState.source;
+        const applied = stepped ? latest : { ...nextDepth, mode: latest.mode };
+
+        applyDepth(applied);
         setScan(result);
         setSelected(
           new Set(
@@ -150,7 +175,7 @@ export default function App() {
               .filter(
                 (item) =>
                   isSelectable(item, blocked) &&
-                  withinDepth(item.depth, nextDepth.level, nextDepth.mode),
+                  withinDepth(item.depth, applied.level, applied.mode),
               )
               .map((item) => item.oldPath),
           ),
@@ -161,7 +186,7 @@ export default function App() {
 
         if (result.error) {
           setNotice({ kind: 'error', text: result.error });
-        } else if (result.items.length === 0) {
+        } else if (!keepNotice && result.items.length === 0) {
           setNotice({ kind: 'warn', text: 'Nothing found in that folder.' });
         }
       } catch (cause) {
@@ -173,7 +198,7 @@ export default function App() {
         setBusy(null);
       }
     },
-    [],
+    [applyDepth],
   );
 
   const openFolder = useCallback(
@@ -185,7 +210,7 @@ export default function App() {
       setScan(null);
       setSelected(new Set());
       setExpanded(new Set());
-      setDepth(fresh);
+      applyDepth(fresh);
       await runScan(picked, pattern, scope, fresh);
     },
     [depth.mode, pattern, scope, runScan],
@@ -251,8 +276,14 @@ export default function App() {
       // where it lives, so it leaves the window alone.
       const fromExample = depthFromExample(filled[0].current, rootPath);
       const nextDepth: Depth =
-        fromExample !== null ? { ...depth, level: fromExample, source: 'example' } : depth;
-      if (fromExample !== null) setDepth(nextDepth);
+        fromExample !== null
+          ? {
+              ...depthRef.current,
+              level: Math.min(fromExample, MAX_LEVEL),
+              source: 'example',
+            }
+          : depthRef.current;
+      if (fromExample !== null) applyDepth(nextDepth);
 
       // A new rule with an old preview would be a lie; rescan it.
       if (rootPath) await runScan(rootPath, chosen, scope, nextDepth);
@@ -263,30 +294,36 @@ export default function App() {
 
   const editName = (item: RenameItem, newName: string) => {
     const meaningful = newName !== item.oldName;
+    const edited: RenameItem = {
+      ...item,
+      newName,
+      matched: meaningful,
+      status: meaningful ? 'PENDING' : 'SKIPPED',
+      error: meaningful ? undefined : 'Does not match the rule',
+    };
+
+    // Invalidate any target check still in flight for this row.
+    const ticket = ++editTicket.current;
 
     setScan((previous) =>
       previous
         ? {
             ...previous,
             items: previous.items.map((candidate) =>
-              candidate.oldPath === item.oldPath
-                ? {
-                    ...candidate,
-                    newName,
-                    matched: meaningful,
-                    status: meaningful ? 'PENDING' : 'SKIPPED',
-                    error: meaningful ? undefined : 'Does not match the rule',
-                  }
-                : candidate,
+              candidate.oldPath === item.oldPath ? edited : candidate,
             ),
-            // The edit is the fix for this row's conflict. Main re-checks the
-            // target before renaming, so clearing it here cannot overwrite data.
-            collisions: previous.collisions.filter(
-              (candidate) => candidate.oldPath !== item.oldPath,
-            ),
-            existing: previous.existing.filter(
-              (candidate) => candidate.oldPath !== item.oldPath,
-            ),
+            // The scan's answer was for the old name. Block the row while main
+            // checks the new target; never optimistically call it ready.
+            existing: meaningful
+              ? [
+                  ...previous.existing.filter(
+                    (candidate) => candidate.oldPath !== item.oldPath,
+                  ),
+                  edited,
+                ]
+              : previous.existing.filter(
+                  (candidate) => candidate.oldPath !== item.oldPath,
+                ),
           }
         : previous,
     );
@@ -297,6 +334,30 @@ export default function App() {
       else next.delete(item.oldPath);
       return next;
     });
+
+    if (!meaningful || !scan) return;
+
+    const root = scan.rootPath;
+    void window.renamer
+      .checkTargets({
+        rootPath: root,
+        items: [{ oldPath: item.oldPath, newName }],
+      })
+      .then((hits) => {
+        if (ticket !== editTicket.current) return;
+        const taken = hits.includes(item.oldPath);
+        setScan((previous) => {
+          if (!previous || previous.rootPath !== root) return previous;
+          const rest = previous.existing.filter(
+            (candidate) => candidate.oldPath !== item.oldPath,
+          );
+          return { ...previous, existing: taken ? [...rest, edited] : rest };
+        });
+      })
+      .catch(() => {
+        // Unverifiable is not free: the row stays blocked until a scan says
+        // otherwise.
+      });
   };
 
   const setMany = (items: RenameItem[], want: boolean) => {
@@ -328,15 +389,27 @@ export default function App() {
   );
 
   // Conflicts outside the window are not shown, so counting them would claim
-  // work the user cannot see or clear. Window them exactly like the rows.
+  // work the user cannot see or clear. Window them exactly like the rows. The
+  // rows come from the same batch rule `fs:apply` enforces, so an edited name
+  // cannot leave the preview claiming a row is ready.
+  const windowProblems = useMemo(() => {
+    if (!scan) return [] as Array<{ problem: BatchProblem; item: RenameItem }>;
+    const byPath = new Map(scan.items.map((item) => [item.oldPath, item]));
+    return checkBatch(scan.items)
+      .map((problem) => ({ problem, item: byPath.get(problem.oldPath) }))
+      .filter(
+        (entry): entry is { problem: BatchProblem; item: RenameItem } =>
+          entry.item !== undefined &&
+          withinDepth(entry.item.depth, depth.level, depth.mode),
+      );
+  }, [scan, depth]);
   const windowCollisions = useMemo(
-    () =>
-      scan
-        ? scan.collisions.filter((item) =>
-            withinDepth(item.depth, depth.level, depth.mode),
-          )
-        : [],
-    [scan, depth],
+    () => windowProblems.filter((entry) => entry.problem.kind !== 'invalid-name'),
+    [windowProblems],
+  );
+  const windowInvalid = useMemo(
+    () => windowProblems.filter((entry) => entry.problem.kind === 'invalid-name'),
+    [windowProblems],
   );
   const windowExisting = useMemo(
     () =>
@@ -350,8 +423,11 @@ export default function App() {
 
   const blocked = useMemo(
     () =>
-      new Set([...windowCollisions, ...windowExisting].map((item) => item.oldPath)),
-    [windowCollisions, windowExisting],
+      new Set([
+        ...windowProblems.map((entry) => entry.problem.oldPath),
+        ...windowExisting.map((item) => item.oldPath),
+      ]),
+    [windowProblems, windowExisting],
   );
 
   const plan: Plan = useMemo(
@@ -572,14 +648,14 @@ export default function App() {
           depthLevel={depth.level}
           depthSource={depth.source}
           onDepthMode={(mode) =>
-            setDepth((previous) => ({ ...previous, mode, source: 'manual' }))
+            applyDepth({ ...depthRef.current, mode, source: 'manual' })
           }
           onDepthStep={(delta) =>
-            setDepth((previous) => ({
-              ...previous,
-              level: Math.min(MAX_LEVEL, Math.max(1, previous.level + delta)),
+            applyDepth({
+              ...depthRef.current,
+              level: Math.min(MAX_LEVEL, Math.max(1, depthRef.current.level + delta)),
               source: 'manual',
-            }))
+            })
           }
           safety={level}
           onSafety={setLevel}
@@ -694,11 +770,11 @@ export default function App() {
                 {(conflictCount > 0 || failedCount > 0) && (
                   <div className="notice error">
                     {windowCollisions.length > 0 &&
-                      `${count(windowCollisions.length)} row(s) would land on the same name as another row. `}
+                      `${count(windowCollisions.length)} row(s) conflict with another row. `}
                     {windowExisting.length > 0 &&
                       `${count(windowExisting.length)} target name(s) already exist on disk. `}
-                    {failedCount > 0 &&
-                      `${count(failedCount)} name(s) are not valid Windows names. `}
+                    {failedCount + windowInvalid.length > 0 &&
+                      `${count(failedCount + windowInvalid.length)} name(s) are not valid Windows names. `}
                     These rows are unticked — clear the conflict before renaming.
                   </div>
                 )}

@@ -134,6 +134,22 @@ async function waitFor(cdp, expression, attempts = 80) {
   return false;
 }
 
+/** Types into a tree row's inline editor and commits it with Enter. */
+const editInline = (name, value) => `(async () => {
+  const row = [...document.querySelectorAll('.trow')].find(
+    (candidate) => candidate.querySelector('.tname')?.textContent === ${JSON.stringify(name)},
+  );
+  const input = row?.querySelector('input.inline-input');
+  if (!input) return false;
+  input.focus();
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+  setter.call(input, ${JSON.stringify(value)});
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  return true;
+})()`;
+
 const READ = `(() => {
   const q = (s) => document.querySelector(s);
   const text = (s) => q(s)?.textContent?.replace(/\\s+/g, ' ').trim() ?? null;
@@ -542,6 +558,133 @@ async function main() {
   check(
     'the rescan after undo leaves that report alone',
     await evaluate(cdp, `document.querySelector('.notice.ok')?.textContent?.includes('Reverted 6 rename(s)') ?? false`),
+    true,
+  );
+
+  console.log('\n=== editing a name cannot make the preview lie ===');
+  const seriesDir = path.join(SANDBOX, 'Team X (AR)', 'Damn Reincarnation');
+  await writeFile(path.join(seriesDir, 'edit-me.txt'), 'a');
+  await writeFile(path.join(seriesDir, 'edit-two.txt'), 'b');
+  await writeFile(path.join(seriesDir, 'taken.txt'), 'c');
+  await evaluate(
+    cdp,
+    `window.__renamerOpenFolder(${JSON.stringify(SANDBOX)}).then(() => true)`,
+  );
+  await waitFor(cdp, `document.querySelector('.head p b')?.textContent === '6'`, 160);
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.seg button')].find((b) => b.textContent.trim() === 'Inline')?.click()`,
+  );
+  await sleep(250);
+
+  check(
+    'inline outliers are editable',
+    await evaluate(
+      cdp,
+      `[...document.querySelectorAll('.trow')].some((row) =>
+        row.querySelector('.tname')?.textContent === 'edit-me.txt'
+        && row.querySelector('input.inline-input'))`,
+    ),
+    true,
+  );
+
+  check(
+    'editing to a name already on disk keeps the row blocked',
+    await evaluate(cdp, editInline('edit-me.txt', 'taken.txt')),
+    true,
+  );
+  check(
+    'the taken target is blocked',
+    await waitFor(
+      cdp,
+      `[...document.querySelectorAll('.trow')].find((row) =>
+        row.querySelector('.tname')?.textContent === 'edit-me.txt'
+      )?.querySelector('.ctxlabel')?.textContent === 'blocked'`,
+      80,
+    ),
+    true,
+  );
+
+  await evaluate(cdp, editInline('edit-me.txt', 'edit-me-2.txt'));
+  check(
+    'editing to a free name clears the block',
+    await waitFor(
+      cdp,
+      `[...document.querySelectorAll('.trow')].find((row) =>
+        row.querySelector('.tname')?.textContent === 'edit-me.txt'
+      )?.querySelector('.tnew')?.textContent === 'edit-me-2.txt'`,
+      120,
+    ),
+    true,
+  );
+  check(
+    'the free row is selected',
+    await evaluate(
+      cdp,
+      `[...document.querySelectorAll('.trow')].find((row) =>
+        row.querySelector('.tname')?.textContent === 'edit-me.txt'
+      )?.querySelector('input.box')?.dataset.state`,
+    ),
+    'on',
+  );
+  check(
+    'the footer counts it',
+    await waitFor(cdp, `document.querySelector('.footer .lede b')?.textContent === '7'`, 80),
+    true,
+  );
+
+  await evaluate(cdp, editInline('edit-two.txt', 'bad:name.txt'));
+  check(
+    'an invalid edited name stays blocked',
+    await waitFor(
+      cdp,
+      `[...document.querySelectorAll('.trow')].find((row) =>
+        row.querySelector('.tname')?.textContent === 'edit-two.txt'
+      )?.querySelector('.ctxlabel')?.textContent === 'blocked'`,
+      80,
+    ),
+    true,
+  );
+  check(
+    'the banner names the invalid edit',
+    await evaluate(
+      cdp,
+      `document.querySelector('.notice.error')?.textContent?.includes('not valid Windows names') ?? false`,
+    ),
+    true,
+  );
+
+  await evaluate(cdp, editInline('edit-two.txt', 'edit-me-2.txt'));
+  check(
+    'a duplicate target blocks both rows',
+    await waitFor(
+      cdp,
+      `[...document.querySelectorAll('.trow')].filter(
+        (row) => row.querySelector('.ctxlabel')?.textContent === 'blocked',
+      ).length === 2`,
+      120,
+    ),
+    true,
+  );
+  check(
+    'the conflict is named in the banner',
+    await evaluate(
+      cdp,
+      `document.querySelector('.notice.error')?.textContent?.includes('conflict with another row') ?? false`,
+    ),
+    true,
+  );
+
+  await evaluate(cdp, editInline('edit-two.txt', 'edit-two.txt'));
+  check(
+    'clearing the duplicate frees the other row',
+    await waitFor(
+      cdp,
+      `[...document.querySelectorAll('.trow')].find((row) =>
+        row.querySelector('.tname')?.textContent === 'edit-me.txt'
+      )?.querySelector('.tnew')?.textContent === 'edit-me-2.txt'`,
+      120,
+    ),
     true,
   );
 

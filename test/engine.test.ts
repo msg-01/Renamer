@@ -2,7 +2,8 @@
 import path from 'path';
 import os from 'os';
 import assert from 'assert';
-import { Renamer, describeNameProblem } from '../src/main/renamer.ts';
+import { Renamer } from '../src/main/renamer.ts';
+import { describeNameProblem } from '../src/shared/names.ts';
 import { dominantDepth, withinDepth } from '../src/shared/depth.ts';
 
 const HASH_RULE = '^(?<base>.+)_[0-9a-f]{6}$';
@@ -215,10 +216,12 @@ async function main() {
   const caseDir = await fs.mkdtemp(path.join(os.tmpdir(), 'renamer-case-'));
   await fs.mkdir(path.join(caseDir, 'chapter 5_aaaaaa'));
   const caseItems = await Renamer.scan(caseDir, { pattern: HASH_RULE, scope: 'folders' });
-  caseItems[0].newName = 'Chapter 5';
+  caseItems[0].newName = 'CHAPTER 5_AAAAAA';
   const caseResult = await Renamer.applyRenames(caseItems, caseDir, 'standard');
   check('case-only rename succeeded', caseResult.renamedCount, 1);
-  check('case-only rename applied', await fs.stat(path.join(caseDir, 'Chapter 5')).then(() => true), true);
+  const caseNames = await fs.readdir(caseDir);
+  check('case-only rename applied', caseNames.includes('CHAPTER 5_AAAAAA'), true);
+  check('old casing is gone', caseNames.includes('chapter 5_aaaaaa'), false);
 
   console.log('\n=== 12. nested apply + revert (parent AND child renamed) ===');
 

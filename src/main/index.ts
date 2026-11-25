@@ -10,7 +10,8 @@ import {
   resolve,
 } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Renamer, describeNameProblem, resolveRenamedPath } from './renamer';
+import { Renamer, resolveRenamedPath } from './renamer';
+import { checkBatch } from '../shared/names';
 import { Verifier, type ItemSnapshot } from './verifier';
 import type {
   ApplyRequest,
@@ -21,6 +22,7 @@ import type {
   RunInfo,
   ScanRequest,
   ScanResult,
+  TargetCheckRequest,
   VerificationReport,
 } from '../shared/types';
 
@@ -293,7 +295,7 @@ function registerIpc(): void {
       if (!isAbsolute(request.rootPath)) return empty('Folder path must be absolute.');
 
       const rootPath = normalizeDir(request.rootPath);
-      if (isDriveRoot(rootPath) && !request.allowRootDrive) {
+      if (isDriveRoot(rootPath)) {
         return empty(
           'Renamer will not scan an entire drive. Choose a folder inside it instead.',
         );
@@ -320,6 +322,38 @@ function registerIpc(): void {
       return empty(errorMessage(cause));
     }
   });
+
+  /**
+   * A name edited in the preview needs a fresh disk answer: the scan's
+   * `existing` list describes the names it saw, not the one just typed. This is
+   * a read-only check, confined to a folder the user opened this session.
+   */
+  ipcMain.handle(
+    'fs:checkTargets',
+    async (_event, request: TargetCheckRequest): Promise<string[]> => {
+      const raw = request?.rootPath ?? '';
+      if (!raw || !isAbsolute(raw)) return [];
+
+      const rootPath = normalizeDir(raw);
+      if (!approvedRoots.has(rootPath.toLowerCase())) return [];
+
+      const hits: string[] = [];
+      for (const item of request.items ?? []) {
+        if (!item?.oldPath || !item.newName || !isAbsolute(item.oldPath)) continue;
+
+        const sourcePath = normalizeDir(item.oldPath);
+        if (!isInside(rootPath, sourcePath)) continue;
+        if (basename(item.newName) !== item.newName || /[\\/]/.test(item.newName)) continue;
+
+        const targetPath = join(dirname(sourcePath), item.newName);
+        // The executor treats a case-only rename as legal and two-step.
+        if (targetPath.toLowerCase() === sourcePath.toLowerCase()) continue;
+
+        if (await exists(targetPath)) hits.push(item.oldPath);
+      }
+      return hits;
+    },
+  );
 
   ipcMain.handle('rule:generate', (_event, request: { current: string; desired: string }) =>
     Renamer.generateSmartRule(request),
@@ -358,42 +392,22 @@ function registerIpc(): void {
         if (basename(item.newName) !== item.newName || /[\\/]/.test(item.newName)) {
           return failed(`Invalid new name: ${item.newName}`);
         }
-        // Names can be edited in the UI after the scan, so validate them again
-        // here rather than trusting the scan-time result.
-        if (item.status === 'PENDING' && item.matched) {
-          const problem = describeNameProblem(item.newName);
-          if (problem) return failed(`"${item.newName}" cannot be used: ${problem}`);
-        }
       }
 
       const level = request.verificationLevel ?? 'standard';
       const pending = items.filter((i) => i.status === 'PENDING' && i.matched);
 
-      // Re-check the batch as a whole. The scan-time collision report can be
-      // stale once names are edited, and an edited row must not be able to
-      // overwrite a real file that the scan never knew about.
-      const sources = new Set(pending.map((item) => normalizeDir(item.oldPath).toLowerCase()));
-      const targets = new Set<string>();
+      // Re-check the batch with the same rule the preview uses. The scan-time
+      // report can be stale once names are edited, and an edited row must not
+      // be able to overwrite a real file or another row's current name.
+      const problems = checkBatch(items);
+      if (problems.length > 0) return failed(problems[0].detail);
 
       for (const item of pending) {
         const sourcePath = normalizeDir(item.oldPath);
-        const sourceKey = sourcePath.toLowerCase();
         const targetPath = join(dirname(sourcePath), item.newName);
-        const targetKey = targetPath.toLowerCase();
-
-        if (targets.has(targetKey)) {
-          return failed(
-            `Two rows would both be renamed to "${item.newName}". Change one of them first.`,
-          );
-        }
-        targets.add(targetKey);
-
-        const caseOnly = targetKey === sourceKey;
-        if (!caseOnly && sources.has(targetKey)) {
-          return failed(
-            `"${item.newName}" is another row's current name, so the rename would collide. Change one of them first.`,
-          );
-        }
+        // Case-only renames are handled with a temp name by the executor.
+        const caseOnly = targetPath.toLowerCase() === sourcePath.toLowerCase();
         if (!caseOnly && (await exists(targetPath))) {
           return failed(`"${item.newName}" already exists. Rename or remove it first.`);
         }

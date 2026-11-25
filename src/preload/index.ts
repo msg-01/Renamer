@@ -6,6 +6,7 @@ import type {
   RevertRequest,
   ScanRequest,
   SmartRuleRequest,
+  TargetCheckRequest,
 } from '../shared/types';
 
 /**
@@ -20,6 +21,8 @@ const api: RenamerApi = {
   generateRuleFromExamples: (examples: SmartRuleRequest[]) =>
     ipcRenderer.invoke('rule:generateFromExamples', examples),
   apply: (request: ApplyRequest) => ipcRenderer.invoke('fs:apply', request),
+  checkTargets: (request: TargetCheckRequest) =>
+    ipcRenderer.invoke('fs:checkTargets', request),
   onApplyProgress: (handler: (progress: ApplyProgress) => void) => {
     const listener = (_event: unknown, progress: ApplyProgress) => handler(progress);
     ipcRenderer.on('fs:applyProgress', listener);

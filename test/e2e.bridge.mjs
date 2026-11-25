@@ -6,6 +6,8 @@
  *
  * Usage: launch the app with --remote-debugging-port=9222 first.
  */
+import { promises as fs } from 'node:fs';
+
 const PORT = Number(process.env.RENAMER_CDP_PORT ?? 9222);
 const SANDBOX = process.env.RENAMER_SANDBOX;
 
@@ -286,6 +288,56 @@ async function main() {
     `window.renamer.scan({ rootPath: ${root}, pattern: ${rule}, scope: 'both' })`,
   );
   check('refused batches rename nothing', intact.items.filter((i) => i.matched).length, 4);
+
+  console.log('\n=== edited names re-check against disk ===');
+  const photoPath = `${SANDBOX}\\photo_abc123.jpg`;
+  const takenCheck = await evaluate(
+    cdp,
+    `window.renamer.checkTargets({ rootPath: ${root}, items: [{ oldPath: ${JSON.stringify(
+      photoPath,
+    )}, newName: 'normal.txt' }] })`,
+  );
+  check('target check reports a taken name', takenCheck.includes(photoPath), true);
+  const freeCheck = await evaluate(
+    cdp,
+    `window.renamer.checkTargets({ rootPath: ${root}, items: [{ oldPath: ${JSON.stringify(
+      photoPath,
+    )}, newName: 'free-name.jpg' }] })`,
+  );
+  check('target check clears a free name', freeCheck.length, 0);
+
+  console.log('\n=== true case-only apply through IPC ===');
+  const caseOnlyItems = [
+    {
+      oldPath: photoPath,
+      oldName: 'photo_abc123.jpg',
+      newName: 'PHOTO_ABC123.JPG',
+      type: 'file',
+      status: 'PENDING',
+      matched: true,
+      depth: 1,
+    },
+  ];
+  const caseOnly = await evaluate(
+    cdp,
+    `window.renamer.apply({ rootPath: ${root}, items: ${JSON.stringify(
+      caseOnlyItems,
+    )}, verificationLevel: 'standard' })`,
+  );
+  check('case-only apply error', caseOnly.error ?? null, null);
+  check('case-only renamed', caseOnly.renamedCount, 1);
+  const caseEntries = await fs.readdir(SANDBOX);
+  check('case-only name is on disk', caseEntries.includes('PHOTO_ABC123.JPG'), true);
+  check('old casing is gone', caseEntries.includes('photo_abc123.jpg'), false);
+
+  const caseRevert = await evaluate(
+    cdp,
+    `window.renamer.revert({ logPath: ${JSON.stringify(caseOnly.logPath)} })`,
+  );
+  check('case-only revert error', caseRevert.error ?? null, null);
+  check('case-only reverted', caseRevert.renamedCount, 1);
+  const restoredEntries = await fs.readdir(SANDBOX);
+  check('original casing restored', restoredEntries.includes('photo_abc123.jpg'), true);
 
   // Nested rename: a parent and a child both renamed, with an unrenamed folder
   // between them. Verification must not report false failures here.

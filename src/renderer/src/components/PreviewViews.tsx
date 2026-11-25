@@ -31,8 +31,17 @@ function parentLabel(item: RenameItem, rootPath: string): string {
   return segments.slice(0, -1).join('\\') || 'root';
 }
 
-function Status({ item, selected }: { item: RenameItem; selected: boolean }) {
+function Status({
+  item,
+  selected,
+  blocked,
+}: {
+  item: RenameItem;
+  selected: boolean;
+  blocked: boolean;
+}) {
   if (item.status === 'FAILED') return <span className="state danger">Blocked</span>;
+  if (blocked) return <span className="state danger">Blocked</span>;
   if (!item.matched) return <span className="state warn">No match</span>;
   if (item.status === 'SKIPPED') return <span className="state idle">No change</span>;
   if (item.status === 'OK') return <span className="state">Done</span>;
@@ -102,22 +111,25 @@ export function PreviewViews({
     );
   }, [targets, outliers, inline]);
 
-  /** Exact set the header box and "select all" act on: what is rendered. */
-  const visibleTargets = useMemo(() => {
+  /** Everything the header box and "select all" act on in this view. */
+  const headerTargets = useMemo(() => {
     if (view === 'tree') {
-      return treeRows
-        .slice(0, MAX_ROWS)
-        .map((row) => row.node.item)
-        .filter((item): item is RenameItem => item !== null && isTarget(item, plan));
+      const items: RenameItem[] = [];
+      const walk = (nodes: TreeNode[]) => {
+        for (const node of nodes) {
+          if (node.item && isTarget(node.item, plan)) items.push(node.item);
+          walk(node.children);
+        }
+      };
+      walk(tree);
+      return items;
     }
-    return flatRows
-      .slice(0, MAX_ROWS)
-      .filter((item) => isTarget(item, plan));
-  }, [view, treeRows, flatRows, plan]);
+    return flatRows.filter((item) => isTarget(item, plan));
+  }, [view, tree, flatRows, plan]);
 
-  const onCount = visibleTargets.filter((item) => plan.selected.has(item.oldPath)).length;
+  const onCount = headerTargets.filter((item) => plan.selected.has(item.oldPath)).length;
   const headerState =
-    onCount === 0 ? 'off' : onCount === visibleTargets.length ? 'on' : 'part';
+    onCount === 0 ? 'off' : onCount === headerTargets.length ? 'on' : 'part';
 
   const chainByPath = useMemo(() => {
     const map = new Map<string, TreeRow>();
@@ -148,9 +160,9 @@ export function PreviewViews({
           <div className="h-check">
             <Box
               state={headerState}
-              onToggle={() => onSetMany(visibleTargets, headerState !== 'on')}
-              label="Select all visible targets"
-              disabled={visibleTargets.length === 0}
+              onToggle={() => onSetMany(headerTargets, headerState !== 'on')}
+              label="Select all targets in this view"
+              disabled={headerTargets.length === 0}
             />
           </div>
           <div className="h-name">Name</div>
@@ -298,9 +310,9 @@ export function PreviewViews({
               <th>
                 <Box
                   state={headerState}
-                  onToggle={() => onSetMany(visibleTargets, headerState !== 'on')}
-                  label="Select all visible targets"
-                  disabled={visibleTargets.length === 0}
+                  onToggle={() => onSetMany(headerTargets, headerState !== 'on')}
+                  label="Select all targets in this view"
+                  disabled={headerTargets.length === 0}
                 />
               </th>
               <th>Current name</th>
@@ -345,7 +357,11 @@ export function PreviewViews({
                     )}
                   </td>
                   <td>
-                    <Status item={item} selected={selected} />
+                    <Status
+                    item={item}
+                    selected={selected}
+                    blocked={plan.blocked.has(item.oldPath)}
+                  />
                   </td>
                 </tr>
               );
@@ -385,7 +401,7 @@ export function PreviewViews({
                   {d.keptAfter}
                 </div>
                 <div className="darrow">↓</div>
-                {item.matched ? (
+                {item.matched && !plan.blocked.has(item.oldPath) ? (
                   <div className="dnew" title={item.newName}>
                     {d.keptBefore}
                     {d.added && <ins>{d.added}</ins>}
@@ -400,7 +416,11 @@ export function PreviewViews({
                 </div>
               </div>
               <div style={{ textAlign: 'right', paddingRight: 2 }}>
-                <Status item={item} selected={selected} />
+                <Status
+                    item={item}
+                    selected={selected}
+                    blocked={plan.blocked.has(item.oldPath)}
+                  />
               </div>
             </div>
           );
@@ -455,7 +475,7 @@ export function PreviewViews({
               </div>
               <div className="pline newline">
                 <span className="lbl">after</span>
-                {item.matched ? (
+                {item.matched && !plan.blocked.has(item.oldPath) ? (
                   line(newSegs, oldSegs)
                 ) : (
                   <>
@@ -476,7 +496,11 @@ export function PreviewViews({
               </div>
             </div>
             <div style={{ textAlign: 'right', paddingRight: 2 }}>
-              <Status item={item} selected={selected} />
+              <Status
+                    item={item}
+                    selected={selected}
+                    blocked={plan.blocked.has(item.oldPath)}
+                  />
             </div>
           </div>
         );

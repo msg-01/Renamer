@@ -87,8 +87,6 @@ export interface ScanRequest {
   rootPath: string;
   pattern?: string;
   scope: ItemScope;
-  /** Required to scan a bare drive root such as C:\. */
-  allowRootDrive?: boolean;
   /**
    * 1-based level below the root at which renaming starts (or is confined to,
    * with `depthMode: 'only'`). Omit to consider every level.
@@ -112,6 +110,18 @@ export interface ApplyRequest {
   rootPath: string;
   items: RenameItem[];
   verificationLevel: VerificationLevel;
+}
+
+/**
+ * Re-checks target existence after a name is edited in the preview.
+ *
+ * The scan's `existing` list is a disk snapshot; once a row's target name
+ * changes, only main can say whether the new target is free. This is a read,
+ * but the paths are still confined to a folder the user opened this session.
+ */
+export interface TargetCheckRequest {
+  rootPath: string;
+  items: Array<{ oldPath: string; newName: string }>;
 }
 
 /** One past run, read back from the CSV journals. */
@@ -156,6 +166,8 @@ export interface RenamerApi {
   generateRule(request: SmartRuleRequest): Promise<string | null>;
   generateRuleFromExamples(examples: SmartRuleRequest[]): Promise<string | null>;
   apply(request: ApplyRequest): Promise<RenameResult>;
+  /** Old paths whose edited target already exists on disk. */
+  checkTargets(request: TargetCheckRequest): Promise<string[]>;
   /**
    * Subscribes to apply progress. Returns an unsubscribe function.
    * Progress is throttled in main; the final event always arrives.
