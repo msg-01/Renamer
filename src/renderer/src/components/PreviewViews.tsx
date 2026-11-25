@@ -7,7 +7,6 @@ import { InlineName } from './InlineName';
 import {
   MAX_ROWS,
   boxState,
-  diffName,
   flattenTree,
   isTarget,
   relativeSegments,
@@ -16,6 +15,7 @@ import {
   type TreeStats,
   type TreeNode,
 } from '../lib/preview';
+import { diffName } from '../lib/format';
 
 export type ViewMode = 'list' | 'tree' | 'diff' | 'paths';
 
@@ -102,7 +102,7 @@ export function PreviewViews({
     );
   }, [targets, outliers, inline]);
 
-  /** Exact set the header box and "select all" act on. */
+  /** Exact set the header box and "select all" act on: what is rendered. */
   const visibleTargets = useMemo(() => {
     if (view === 'tree') {
       return treeRows
@@ -110,7 +110,9 @@ export function PreviewViews({
         .map((row) => row.node.item)
         .filter((item): item is RenameItem => item !== null && isTarget(item, plan));
     }
-    return flatRows.filter((item) => isTarget(item, plan));
+    return flatRows
+      .slice(0, MAX_ROWS)
+      .filter((item) => isTarget(item, plan));
   }, [view, treeRows, flatRows, plan]);
 
   const onCount = visibleTargets.filter((item) => plan.selected.has(item.oldPath)).length;
@@ -258,14 +260,14 @@ export function PreviewViews({
                         {partial && <span className="tcount part">{partial}</span>}
                       </div>
                     </>
-                  ) : item && inline && !item.matched ? (
+                  ) : item && (plan.blocked.has(item.oldPath) || (inline && !item.matched)) ? (
                     <>
                       <div className="tarrow">→</div>
                       <div>
                         <InlineName item={item} onCommit={(next) => onEdit(item, next)} />
                       </div>
                       <div className="tmeta">
-                        <span className="ctxlabel">no match</span>
+                        <span className="ctxlabel">{ctxLabel}</span>
                       </div>
                     </>
                   ) : (
@@ -334,7 +336,7 @@ export function PreviewViews({
                   </td>
                   <td className="arrow-cell">→</td>
                   <td>
-                    {item.matched ? (
+                    {item.matched && !plan.blocked.has(item.oldPath) ? (
                       <span className="new" title={item.newName}>
                         {item.newName}
                       </span>

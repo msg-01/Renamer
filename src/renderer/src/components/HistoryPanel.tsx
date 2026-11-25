@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { RenameItem, RunInfo } from '../../../shared/types';
-import { count, shortDate } from '../lib/preview';
+import { count, shortDate } from '../lib/format';
 
 export function HistoryPanel({
   runs,

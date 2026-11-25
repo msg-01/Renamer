@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
   ApplyProgress,
   DepthMode,
+  DepthSource,
   ItemScope,
   RenameItem,
   RenameResult,
@@ -10,7 +11,8 @@ import type {
   SmartRuleRequest,
   VerificationLevel,
 } from '../../shared/types';
-import { depthCounts, dominantDepth, withinDepth } from '../../shared/depth';import { Bucket } from './components/Bucket';
+import { MAX_LEVEL, depthCounts, dominantDepth, withinDepth } from '../../shared/depth';
+import { Bucket } from './components/Bucket';
 import { HistoryPanel } from './components/HistoryPanel';
 import { FolderChipIcon, MarkIcon, SearchIcon } from './components/Icons';
 import { PreviewViews, VIEW_NOTES, type ViewMode } from './components/PreviewViews';
@@ -20,7 +22,6 @@ import {
   boxState,
   buildTree,
   computeStats,
-  count,
   depthFromExample,
   expandableKeys,
   isSelectable,
@@ -30,12 +31,11 @@ import {
   type Plan,
   type TreeNode,
 } from './lib/preview';
+import { count } from './lib/format';
 
 const DEFAULT_RULE = '^(?<base>.+)_[0-9a-f]{6}$';
-const MAX_LEVEL = 12;
 
 type Theme = 'paper' | 'darkroom';
-type DepthSource = 'auto' | 'scan' | 'example' | 'manual';
 type Depth = { mode: DepthMode; level: number; source: DepthSource };
 type Notice = { kind: 'ok' | 'warn' | 'error'; text: string };
 type Busy = 'scan' | 'apply' | 'revert' | 'rule' | null;
@@ -102,9 +102,11 @@ export default function App() {
       activePattern: string,
       activeScope: ItemScope,
       depthState: Depth,
+      keepNotice = false,
     ) => {
       setBusy('scan');
-      setNotice(null);
+      // A rescan after apply/revert must not erase the run's own report.
+      if (!keepNotice) setNotice(null);
       try {
         const result = await window.renamer.scan({
           rootPath: target,
@@ -116,11 +118,21 @@ export default function App() {
         // manual or example-derived level is a decision and must survive a
         // rescan.
         let nextDepth = depthState;
-        if (depthState.source === 'auto' || depthState.source === 'scan') {
+        if (
+          depthState.source === 'auto' ||
+          depthState.source === 'scan' ||
+          depthState.source === 'unclear'
+        ) {
           const winner = dominantDepth(depthCounts(result.items));
           if (winner === null) {
             const hasMatches = result.items.some((item) => item.matched);
-            nextDepth = { ...depthState, source: hasMatches ? 'manual' : 'auto' };
+            // Never carry a previous folder's number into this one. A tie is
+            // not a decision: fail open at level 1 and say so in the rail.
+            nextDepth = {
+              ...depthState,
+              level: 1,
+              source: hasMatches ? 'unclear' : 'auto',
+            };
           } else {
             nextDepth = { ...depthState, level: winner, source: 'scan' };
           }
@@ -166,8 +178,8 @@ export default function App() {
 
   const openFolder = useCallback(
     async (picked: string) => {
-      // A new folder means a new shape; go back to learning the level.
-      const fresh: Depth = { ...depth, source: 'auto' };
+      // A new folder means a new shape; drop the old numbers and learn again.
+      const fresh: Depth = { mode: depth.mode, level: 1, source: 'auto' };
 
       setRootPath(picked);
       setScan(null);
@@ -176,7 +188,7 @@ export default function App() {
       setDepth(fresh);
       await runScan(picked, pattern, scope, fresh);
     },
-    [depth, pattern, scope, runScan],
+    [depth.mode, pattern, scope, runScan],
   );
 
   const pickFolder = async () => {
@@ -267,6 +279,14 @@ export default function App() {
                   }
                 : candidate,
             ),
+            // The edit is the fix for this row's conflict. Main re-checks the
+            // target before renaming, so clearing it here cannot overwrite data.
+            collisions: previous.collisions.filter(
+              (candidate) => candidate.oldPath !== item.oldPath,
+            ),
+            existing: previous.existing.filter(
+              (candidate) => candidate.oldPath !== item.oldPath,
+            ),
           }
         : previous,
     );
@@ -299,12 +319,39 @@ export default function App() {
     });
   };
 
+  const inWindow = useMemo(
+    () =>
+      scan
+        ? scan.items.filter((item) => withinDepth(item.depth, depth.level, depth.mode))
+        : [],
+    [scan, depth],
+  );
+
+  // Conflicts outside the window are not shown, so counting them would claim
+  // work the user cannot see or clear. Window them exactly like the rows.
+  const windowCollisions = useMemo(
+    () =>
+      scan
+        ? scan.collisions.filter((item) =>
+            withinDepth(item.depth, depth.level, depth.mode),
+          )
+        : [],
+    [scan, depth],
+  );
+  const windowExisting = useMemo(
+    () =>
+      scan
+        ? scan.existing.filter((item) =>
+            withinDepth(item.depth, depth.level, depth.mode),
+          )
+        : [],
+    [scan, depth],
+  );
+
   const blocked = useMemo(
     () =>
-      new Set(
-        [...(scan?.collisions ?? []), ...(scan?.existing ?? [])].map((item) => item.oldPath),
-      ),
-    [scan],
+      new Set([...windowCollisions, ...windowExisting].map((item) => item.oldPath)),
+    [windowCollisions, windowExisting],
   );
 
   const plan: Plan = useMemo(
@@ -315,14 +362,6 @@ export default function App() {
       depthMode: depth.mode,
     }),
     [blocked, selected, depth],
-  );
-
-  const inWindow = useMemo(
-    () =>
-      scan
-        ? scan.items.filter((item) => withinDepth(item.depth, depth.level, depth.mode))
-        : [],
-    [scan, depth],
   );
 
   const needle = filter.trim().toLowerCase();
@@ -357,10 +396,10 @@ export default function App() {
   const readyCount = windowTargets.length;
   const needCount = useMemo(() => inWindow.filter((item) => !item.matched).length, [inWindow]);
   const failedCount = useMemo(
-    () => (scan ? scan.items.filter((item) => item.status === 'FAILED').length : 0),
-    [scan],
+    () => inWindow.filter((item) => item.status === 'FAILED').length,
+    [inWindow],
   );
-  const conflictCount = (scan?.collisions.length ?? 0) + (scan?.existing.length ?? 0);
+  const conflictCount = blocked.size;
 
   const apply = async () => {
     if (!scan || activeSelection.length === 0) return;
@@ -396,7 +435,7 @@ export default function App() {
         });
       }
 
-      await runScan(scan.rootPath, pattern, scope, depth);
+      await runScan(scan.rootPath, pattern, scope, depth, true);
     } catch (cause) {
       setNotice({
         kind: 'error',
@@ -438,7 +477,7 @@ export default function App() {
       }
       if (rootPath) {
         await loadRuns(rootPath);
-        await runScan(rootPath, pattern, scope, depth);
+        await runScan(rootPath, pattern, scope, depth, true);
       }
     } catch (cause) {
       setNotice({
@@ -547,6 +586,7 @@ export default function App() {
           outlierMode={outlierMode}
           onOutlierMode={setOutlierMode}
           busy={busy !== null}
+          depthLocked={busy === 'apply' || busy === 'revert'}
         />
 
         <main>
@@ -653,10 +693,10 @@ export default function App() {
               <>
                 {(conflictCount > 0 || failedCount > 0) && (
                   <div className="notice error">
-                    {scan.collisions.length > 0 &&
-                      `${count(scan.collisions.length)} row(s) would land on the same name as another row. `}
-                    {scan.existing.length > 0 &&
-                      `${count(scan.existing.length)} target name(s) already exist on disk. `}
+                    {windowCollisions.length > 0 &&
+                      `${count(windowCollisions.length)} row(s) would land on the same name as another row. `}
+                    {windowExisting.length > 0 &&
+                      `${count(windowExisting.length)} target name(s) already exist on disk. `}
                     {failedCount > 0 &&
                       `${count(failedCount)} name(s) are not valid Windows names. `}
                     These rows are unticked — clear the conflict before renaming.
@@ -708,7 +748,7 @@ export default function App() {
                       disabled={busy !== null || windowTargets.length === 0}
                       onClick={() => setMany(windowTargets, true)}
                     >
-                      Select all
+                      Select window
                     </button>
                     <button
                       type="button"

@@ -74,6 +74,15 @@ export interface SmartRuleRequest {
  */
 export type DepthMode = 'from' | 'only';
 
+/**
+ * Where the interface's current level came from.
+ *
+ * `unclear` means the scan had matches but no dominant level (a tie), so the
+ * window failed open at level 1 and the user must choose. It is deliberately
+ * distinct from `manual`: nobody set it by hand.
+ */
+export type DepthSource = 'auto' | 'scan' | 'example' | 'manual' | 'unclear';
+
 export interface ScanRequest {
   rootPath: string;
   pattern?: string;

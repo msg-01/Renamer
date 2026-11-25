@@ -1,13 +1,13 @@
 import type { ReactNode } from 'react';
 import type {
   DepthMode,
+  DepthSource,
   ItemScope,
   SmartRuleRequest,
   VerificationLevel,
 } from '../../../shared/types';
+import { MAX_LEVEL } from '../../../shared/depth';
 import { CheckIcon, PlusIcon } from './Icons';
-
-type DepthSource = 'auto' | 'scan' | 'example' | 'manual';
 
 function RailSection({
   title,
@@ -81,6 +81,7 @@ export function Rail({
   outlierMode,
   onOutlierMode,
   busy,
+  depthLocked,
 }: {
   scope: ItemScope;
   onScope: (next: ItemScope) => void;
@@ -103,6 +104,7 @@ export function Rail({
   outlierMode: 'bucket' | 'inline';
   onOutlierMode: (next: 'bucket' | 'inline') => void;
   busy: boolean;
+  depthLocked: boolean;
 }) {
   const setExample = (index: number, patch: Partial<SmartRuleRequest>) => {
     onExamples(examples.map((example, i) => (i === index ? { ...example, ...patch } : example)));
@@ -119,7 +121,9 @@ export function Rail({
         ? `Learned from this scan: most matches sit at level ${depthLevel}.`
         : depthSource === 'manual'
           ? 'Set by hand — use − / + to adjust.'
-          : 'Auto — the app learns the level from the first scan.';
+          : depthSource === 'unclear'
+            ? 'No clear level in this scan — set one with − / +.'
+            : 'Auto — the app learns the level from the first scan.';
 
   const depthNote =
     depthMode === 'only'
@@ -270,7 +274,7 @@ export function Rail({
           label="Depth mode"
           value={depthMode}
           onChange={onDepthMode}
-          disabled={busy}
+          disabled={depthLocked}
           options={[
             { value: 'from', label: 'From level', hint: 'Rename this level and everything below' },
             { value: 'only', label: 'Only level', hint: 'Rename exactly this level' },
@@ -282,7 +286,7 @@ export function Rail({
             type="button"
             className="step"
             aria-label="Previous level"
-            disabled={busy || depthLevel <= 1}
+            disabled={depthLocked || depthLevel <= 1}
             onClick={() => onDepthStep(-1)}
           >
             −
@@ -295,7 +299,7 @@ export function Rail({
             type="button"
             className="step"
             aria-label="Next level"
-            disabled={busy || depthLevel >= 12}
+            disabled={depthLocked || depthLevel >= MAX_LEVEL}
             onClick={() => onDepthStep(1)}
           >
             +

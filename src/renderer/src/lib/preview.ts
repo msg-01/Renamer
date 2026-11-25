@@ -72,28 +72,6 @@ export function isTarget(item: RenameItem, plan: Plan): boolean {
   );
 }
 
-/** Every target the depth window admits, deepest first. */
-export function targetsInWindow(
-  items: RenameItem[],
-  depthLevel: number,
-  depthMode: DepthMode,
-): RenameItem[] {
-  return items
-    .filter((item) => withinDepth(item.depth, depthLevel, depthMode))
-    .sort((a, b) => b.depth - a.depth || a.oldPath.localeCompare(b.oldPath));
-}
-
-/** Outliers the window admits: things the rule could not explain. */
-export function outliersInWindow(
-  items: RenameItem[],
-  depthLevel: number,
-  depthMode: DepthMode,
-): RenameItem[] {
-  return items.filter(
-    (item) => !item.matched && withinDepth(item.depth, depthLevel, depthMode),
-  );
-}
-
 /**
  * Build the path hierarchy from the flat scan result.
  *
@@ -272,34 +250,6 @@ export function newPathOf(row: TreeRow, rootPath: string): string {
 }
 
 /** Longest common prefix/suffix, so only the changed characters are marked. */
-export function diffName(before: string, after: string): {
-  keptBefore: string;
-  removed: string;
-  added: string;
-  keptAfter: string;
-} {
-  let prefix = 0;
-  while (prefix < before.length && prefix < after.length && before[prefix] === after[prefix]) {
-    prefix++;
-  }
-
-  let suffix = 0;
-  while (
-    suffix < before.length - prefix &&
-    suffix < after.length - prefix &&
-    before[before.length - 1 - suffix] === after[after.length - 1 - suffix]
-  ) {
-    suffix++;
-  }
-
-  return {
-    keptBefore: before.slice(0, prefix),
-    removed: before.slice(prefix, before.length - suffix),
-    added: after.slice(prefix, after.length - suffix),
-    keptAfter: after.slice(after.length - suffix),
-  };
-}
-
 /**
  * Derive a depth from a typed example.
  *
@@ -324,23 +274,4 @@ export function depthFromExample(current: string, rootPath: string): number | nu
 
   const segments = value.split(/[\\/]+/).filter(Boolean);
   return segments.length || null;
-}
-
-/** `2026-11-21T01:07:27.822Z` -> `21 Nov 2026, 01:07` */
-export function shortDate(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return date.toLocaleString(undefined, {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-}
-
-const numberFormat = new Intl.NumberFormat();
-
-export function count(value: number): string {
-  return numberFormat.format(value);
 }

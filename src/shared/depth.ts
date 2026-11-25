@@ -1,5 +1,8 @@
 import type { DepthMode } from './types';
 
+/** Highest level the depth stepper will offer. */
+export const MAX_LEVEL = 12;
+
 /**
  * True when a 1-based level below the scan root falls inside the rename window.
  *

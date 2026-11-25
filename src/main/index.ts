@@ -295,7 +295,7 @@ function registerIpc(): void {
       const rootPath = normalizeDir(request.rootPath);
       if (isDriveRoot(rootPath) && !request.allowRootDrive) {
         return empty(
-          'Refusing to scan an entire drive. Tick "scan drive root" if that is really what you want.',
+          'Renamer will not scan an entire drive. Choose a folder inside it instead.',
         );
       }
 
@@ -347,11 +347,12 @@ function registerIpc(): void {
       }
 
       const items = request.items ?? [];
-      const roots = [...approvedRoots];
 
       for (const item of items) {
         if (!isAbsolute(item.oldPath)) return failed(`Not an absolute path: ${item.oldPath}`);
-        if (!roots.some((root) => isInside(root, normalizeDir(item.oldPath)))) {
+        // The renderer may only touch paths below the folder this request
+        // declares, even if another folder was scanned earlier in the session.
+        if (!isInside(rootPath, normalizeDir(item.oldPath))) {
           return failed(`Refusing to touch a path outside the scanned folder: ${item.oldPath}`);
         }
         if (basename(item.newName) !== item.newName || /[\\/]/.test(item.newName)) {
@@ -367,6 +368,36 @@ function registerIpc(): void {
 
       const level = request.verificationLevel ?? 'standard';
       const pending = items.filter((i) => i.status === 'PENDING' && i.matched);
+
+      // Re-check the batch as a whole. The scan-time collision report can be
+      // stale once names are edited, and an edited row must not be able to
+      // overwrite a real file that the scan never knew about.
+      const sources = new Set(pending.map((item) => normalizeDir(item.oldPath).toLowerCase()));
+      const targets = new Set<string>();
+
+      for (const item of pending) {
+        const sourcePath = normalizeDir(item.oldPath);
+        const sourceKey = sourcePath.toLowerCase();
+        const targetPath = join(dirname(sourcePath), item.newName);
+        const targetKey = targetPath.toLowerCase();
+
+        if (targets.has(targetKey)) {
+          return failed(
+            `Two rows would both be renamed to "${item.newName}". Change one of them first.`,
+          );
+        }
+        targets.add(targetKey);
+
+        const caseOnly = targetKey === sourceKey;
+        if (!caseOnly && sources.has(targetKey)) {
+          return failed(
+            `"${item.newName}" is another row's current name, so the rename would collide. Change one of them first.`,
+          );
+        }
+        if (!caseOnly && (await exists(targetPath))) {
+          return failed(`"${item.newName}" already exists. Rename or remove it first.`);
+        }
+      }
 
       // Snapshot before touching anything, so verification has something to
       // compare against. Deep hashes every file; verification only stats them.

@@ -471,6 +471,80 @@ async function main() {
   );
   await sleep(300);
 
+  console.log('\n=== a run reports itself, and the rescan does not erase it ===');
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.bar-right button')].find((b) => b.textContent.trim() === 'Select window')?.click()`,
+  );
+  await sleep(200);
+  check(
+    'the whole window is ticked before applying',
+    await evaluate(cdp, `document.querySelector('.footer .lede b')?.textContent`),
+    '6',
+  );
+  await evaluate(cdp, `document.querySelector('.footer .primary')?.click()`);
+
+  check(
+    'apply reports what it renamed',
+    await waitFor(cdp, `document.querySelector('.notice.ok')?.textContent?.includes('Renamed 6 items')`, 200),
+    true,
+  );
+  check(
+    'the automatic rescan leaves the report alone',
+    await waitFor(
+      cdp,
+      `[...document.querySelectorAll('.bar-right button')].some((b) => b.textContent.trim() === 'Rescan')
+        && document.querySelector('.notice.ok')?.textContent?.includes('Renamed 6 items')`,
+      200,
+    ),
+    true,
+  );
+  check(
+    'the renamed rows are gone from the preview',
+    await evaluate(cdp, `document.querySelector('.head p b')?.textContent ?? null`),
+    '0',
+  );
+
+  console.log('\n=== undo from the journal, and keep its report too ===');
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.tabs button')].find((b) => b.textContent.trim() === 'Undo history')?.click()`,
+  );
+  check(
+    'the run is listed',
+    await waitFor(cdp, `document.querySelectorAll('.hist-list > li').length > 0`, 120),
+    true,
+  );
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.hist-list button')].find((b) => b.textContent.trim() === 'Preview revert')?.click()`,
+  );
+  check(
+    'the undo preview is ready',
+    await waitFor(cdp, `Boolean(document.querySelector('.hist-actions .primary'))`, 120),
+    true,
+  );
+  await evaluate(cdp, `document.querySelector('.hist-actions .primary')?.click()`);
+  check(
+    'revert reports what it restored',
+    await waitFor(cdp, `document.querySelector('.notice.ok')?.textContent?.includes('Reverted 6 rename(s)')`, 200),
+    true,
+  );
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.tabs button')].find((b) => b.textContent.trim() === 'Preview')?.click()`,
+  );
+  check(
+    'the restored targets are back in the window',
+    await waitFor(cdp, `document.querySelector('.head p b')?.textContent === '6'`, 160),
+    true,
+  );
+  check(
+    'the rescan after undo leaves that report alone',
+    await evaluate(cdp, `document.querySelector('.notice.ok')?.textContent?.includes('Reverted 6 rename(s)') ?? false`),
+    true,
+  );
+
   const errors = cdp.events.filter(
     (event) =>
       event.method === 'Runtime.exceptionThrown' ||

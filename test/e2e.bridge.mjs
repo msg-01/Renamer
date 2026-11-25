@@ -210,6 +210,83 @@ async function main() {
   check('reverted all', reverted.renamedCount, 4);
   check('revert failed', reverted.failedCount, 0);
 
+  console.log('\n=== apply stays inside the folder it declares ===');
+  const boundaryScan = await evaluate(
+    cdp,
+    `window.renamer.scan({ rootPath: ${JSON.stringify(process.env.RENAMER_NESTED)}, pattern: ${rule}, scope: 'folders' })`,
+  );
+  check('second folder scans', boundaryScan.error ?? null, null);
+
+  const outside = await evaluate(
+    cdp,
+    `window.renamer.apply({ rootPath: ${root}, items: ${JSON.stringify(
+      boundaryScan.items.slice(0, 1),
+    )} })`,
+  );
+  check(
+    'apply refuses a path from another scanned folder',
+    /outside the scanned folder/.test(outside.error ?? ''),
+    true,
+  );
+
+  const dupItems = [
+    {
+      oldPath: `${SANDBOX}\\photo_abc123.jpg`,
+      oldName: 'photo_abc123.jpg',
+      newName: 'dup.jpg',
+      type: 'file',
+      status: 'PENDING',
+      matched: true,
+      depth: 1,
+    },
+    {
+      oldPath: `${SANDBOX}\\Chapter 3_def456.png`,
+      oldName: 'Chapter 3_def456.png',
+      newName: 'dup.jpg',
+      type: 'file',
+      status: 'PENDING',
+      matched: true,
+      depth: 1,
+    },
+  ];
+  const duplicate = await evaluate(
+    cdp,
+    `window.renamer.apply({ rootPath: ${root}, items: ${JSON.stringify(dupItems)} })`,
+  );
+  check(
+    'apply refuses two rows with one target name',
+    /both be renamed/.test(duplicate.error ?? ''),
+    true,
+  );
+
+  const takenItems = [
+    {
+      oldPath: `${SANDBOX}\\photo_abc123.jpg`,
+      oldName: 'photo_abc123.jpg',
+      newName: 'normal.txt',
+      type: 'file',
+      status: 'PENDING',
+      matched: true,
+      depth: 1,
+    },
+  ];
+  const taken = await evaluate(
+    cdp,
+    `window.renamer.apply({ rootPath: ${root}, items: ${JSON.stringify(takenItems)} })`,
+  );
+  check(
+    'apply refuses a target that already exists',
+    /already exists/.test(taken.error ?? ''),
+    true,
+  );
+
+  // None of the refused batches may have touched the disk.
+  const intact = await evaluate(
+    cdp,
+    `window.renamer.scan({ rootPath: ${root}, pattern: ${rule}, scope: 'both' })`,
+  );
+  check('refused batches rename nothing', intact.items.filter((i) => i.matched).length, 4);
+
   // Nested rename: a parent and a child both renamed, with an unrenamed folder
   // between them. Verification must not report false failures here.
   const nestedRoot = JSON.stringify(process.env.RENAMER_NESTED);
