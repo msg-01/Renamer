@@ -99,7 +99,7 @@ export interface ScanRequest {
 export interface ScanResult {
   rootPath: string;
   items: RenameItem[];
-  /** Two items in the same parent mapping to one name. */
+  /** Rows the shared batch rule flags as collisions (duplicates or another row's current name). */
   collisions: RenameItem[];
   /** Targets that already exist on disk and are not being renamed away. */
   existing: RenameItem[];

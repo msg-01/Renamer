@@ -134,7 +134,7 @@ async function waitFor(cdp, expression, attempts = 80) {
   return false;
 }
 
-/** Types into a tree row's inline editor and commits it with Enter. */
+/** Types into a tree row's inline editor and commits it by leaving the field. */
 const editInline = (name, value) => `(async () => {
   const row = [...document.querySelectorAll('.trow')].find(
     (candidate) => candidate.querySelector('.tname')?.textContent === ${JSON.stringify(name)},
@@ -146,7 +146,11 @@ const editInline = (name, value) => `(async () => {
   setter.call(input, ${JSON.stringify(value)});
   input.dispatchEvent(new Event('input', { bubbles: true }));
   await new Promise((resolve) => setTimeout(resolve, 80));
-  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  // Commit the way clicking away does. A native blur() in an unfocused Electron
+  // window moves focus but emits no focusout, so send the event React listens for.
+  input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+  input.blur();
+  await new Promise((resolve) => setTimeout(resolve, 120));
   return true;
 })()`;
 
@@ -685,6 +689,87 @@ async function main() {
       )?.querySelector('.tnew')?.textContent === 'edit-me-2.txt'`,
       120,
     ),
+    true,
+  );
+
+  console.log('\n=== a cleared rule offers edits, not a ready batch ===');
+
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.seg.views button')].find((b) => b.textContent.trim() === 'List')?.click()`,
+  );
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.modes button')].find((b) => b.textContent.trim() === 'Regex')?.click()`,
+  );
+  check(
+    'the rule field is available',
+    await waitFor(cdp, `Boolean(document.querySelector('input[aria-label="Regular expression"]'))`),
+    true,
+  );
+
+  const setRule = (value) => `(() => {
+    const input = document.querySelector('input[aria-label="Regular expression"]');
+    if (!input) return false;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    setter.call(input, ${JSON.stringify(value)});
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  })()`;
+
+  check('the rule field can be emptied', await evaluate(cdp, setRule('')), true);
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.bar-right button')].find((b) => b.textContent.trim() === 'Rescan')?.click()`,
+  );
+  check(
+    'a no-rule scan finishes with nothing ready',
+    await waitFor(cdp, `document.querySelector('.footer .lede b')?.textContent === '0'`, 160),
+    true,
+  );
+  check(
+    'the no-rule scan still lists rows',
+    await evaluate(cdp, `document.querySelectorAll('table tbody tr').length > 0`),
+    true,
+  );
+  check(
+    'every no-rule row is editable',
+    await evaluate(
+      cdp,
+      `(() => {
+        const rows = [...document.querySelectorAll('table tbody tr')];
+        return rows.length > 0 && rows.every((row) => row.querySelector('input.inline-input'));
+      })()`,
+    ),
+    true,
+  );
+  check(
+    'rename is disabled with no rule',
+    await evaluate(cdp, `document.querySelector('.footer button.primary')?.disabled`),
+    true,
+  );
+  check(
+    'the rail says names are listed for manual edit',
+    await evaluate(
+      cdp,
+      `document.querySelector('.pattern code')?.textContent?.includes('no pattern') ?? false`,
+    ),
+    true,
+  );
+
+  await evaluate(cdp, setRule('^(?<base>.+)_[0-9a-f]{6}$'));
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.bar-right button')].find((b) => b.textContent.trim() === 'Rescan')?.click()`,
+  );
+  check(
+    'restoring the rule brings the targets back',
+    await waitFor(cdp, `document.querySelector('.head p b')?.textContent === '6'`, 160),
+    true,
+  );
+  check(
+    'the restored batch is selected again',
+    await evaluate(cdp, `document.querySelector('.footer .lede b')?.textContent === '6'`),
     true,
   );
 

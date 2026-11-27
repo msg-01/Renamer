@@ -164,12 +164,12 @@ async function main() {
 
   const at = path.join(dir, 'x');
   const collisions = Renamer.checkCollisions([
-    { oldPath: at, newName: 'same', oldName: 'a', type: 'file', status: 'PENDING', matched: true, depth: 0 },
-    { oldPath: at, newName: 'SAME', oldName: 'b', type: 'file', status: 'PENDING', matched: true, depth: 0 },
-    { oldPath: at, newName: 'same', oldName: 'c', type: 'file', status: 'SKIPPED', matched: false, depth: 0 },
+    { oldPath: path.join(at, 'a'), newName: 'same', oldName: 'a', type: 'file', status: 'PENDING', matched: true, depth: 0 },
+    { oldPath: path.join(at, 'b'), newName: 'SAME', oldName: 'b', type: 'file', status: 'PENDING', matched: true, depth: 0 },
+    { oldPath: path.join(at, 'c'), newName: 'same', oldName: 'c', type: 'file', status: 'SKIPPED', matched: false, depth: 0 },
   ]).collisions;
-  check('case-insensitive collision detected', collisions.length, 1);
-  check('outliers cannot collide', collisions[0]?.oldName, 'b');
+  check('case-insensitive collision detected', collisions.length, 2);
+  check('both sides of the collision are named', collisions.map((i) => i.oldName), ['a', 'b']);
 
   console.log('\n=== 8. pre-existing target check ===');
 
@@ -523,6 +523,36 @@ async function main() {
   check('dominant depth picks the busiest level', dominantDepth(new Map([[1, 2], [3, 9]])), 3);
   check('a tie is not guessed', dominantDepth(new Map([[2, 4], [3, 4]])), null);
   check('no matches means no suggestion', dominantDepth(new Map()), null);
+
+  console.log('\n=== 19. no rule means manual editing, not a ready batch ===');
+
+  const manualDir = await fs.mkdtemp(path.join(os.tmpdir(), 'renamer-manual-'));
+  await fs.mkdir(path.join(manualDir, 'alpha_aaaaaa'));
+  await fs.writeFile(path.join(manualDir, 'beta.txt'), 'b');
+
+  const manual = await Renamer.scan(manualDir, { scope: 'both' });
+  check('no-rule scan lists every item', manual.length, 2);
+  check('no-rule items are outliers', manual.filter((i) => i.matched).length, 0);
+  check('no-rule items are not pending', manual.filter((i) => i.status === 'PENDING').length, 0);
+  check(
+    'no-rule items say why',
+    [...new Set(manual.map((i) => i.error))],
+    ['No rule: edit the name to rename it'],
+  );
+
+  // What the interface does when the user types a name: the row becomes a target.
+  const manualEdit = manual.map((i) =>
+    i.oldName === 'alpha_aaaaaa'
+      ? { ...i, newName: 'alpha', matched: true, status: 'PENDING' as const, error: undefined }
+      : i,
+  );
+  const manualResult = await Renamer.applyRenames(manualEdit, manualDir, 'standard');
+  check('an edited no-rule row renames', manualResult.renamedCount, 1);
+  check(
+    'the edited name is on disk',
+    (await fs.readdir(manualDir)).includes('alpha'),
+    true,
+  );
 
   console.log(`\n${failures === 0 ? 'ALL TESTS PASSED' : `${failures} TEST(S) FAILED`}`);
   process.exit(failures === 0 ? 0 : 1);

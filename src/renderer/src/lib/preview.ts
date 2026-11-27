@@ -54,7 +54,13 @@ export function relativeSegments(targetPath: string, rootPath: string): string[]
 }
 
 export function isSelectable(item: RenameItem, blocked: ReadonlySet<string>): boolean {
-  return item.matched && item.status === 'PENDING' && !blocked.has(item.oldPath);
+  return (
+    item.matched &&
+    item.status === 'PENDING' &&
+    // `apply` skips a row that would keep its name; the preview must too.
+    item.newName !== item.oldName &&
+    !blocked.has(item.oldPath)
+  );
 }
 
 /** Everything the current window, rule and conflict checks allow to be renamed. */

@@ -8,7 +8,7 @@ import type {
   ItemScope,
   DepthMode,
 } from '../shared/types';
-import { describeNameProblem } from '../shared/names.ts';
+import { checkBatch, describeNameProblem } from '../shared/names.ts';
 
 /** Folders we never enter or rename. */
 const SKIP_NAMES = new Set(['$RECYCLE.BIN', 'System Volume Information', '_rename_logs']);
@@ -168,7 +168,10 @@ export class Renamer {
 
         const type = isDir ? ('directory' as const) : ('file' as const);
 
-        // No pattern: list everything at its current name for manual editing.
+        // No pattern: list everything at its current name so the user can type
+        // a new one. These are outliers, not targets: `apply` skips a row whose
+        // new name equals its old one, so marking them ready would promise work
+        // the run will not do.
         if (!regex) {
           items.push({
             oldPath: fullPath,
@@ -176,8 +179,9 @@ export class Renamer {
             depth: level,
             newName: entry.name,
             type,
-            status: 'PENDING',
-            matched: true,
+            status: 'SKIPPED',
+            matched: false,
+            error: 'No rule: edit the name to rename it',
           });
           continue;
         }
@@ -363,24 +367,21 @@ export class Renamer {
   }
 
   /**
-   * Detects duplicate target names within the same parent.
-   * Case-insensitive, because NTFS is.
+   * Rows the shared batch rule flags as collisions: two rows landing on one
+   * name, or a target that is another row's current path.
+   *
+   * This delegates to `checkBatch` so the scan report cannot disagree with the
+   * preview or the executor. It reports *both* rows of a duplicate pair: either
+   * one left ticked is unsafe while the other is present.
    */
   static checkCollisions(items: RenameItem[]): { collisions: RenameItem[] } {
-    const seen = new Map<string, string>();
+    const byPath = new Map(items.map((item) => [item.oldPath, item]));
     const collisions: RenameItem[] = [];
 
-    for (const item of items) {
-      if (item.status !== 'PENDING' || !item.matched) continue;
-
-      const parent = path.dirname(item.oldPath);
-      const key = `${parent.toLowerCase()}|${item.newName.toLowerCase()}`;
-
-      if (seen.has(key)) {
-        collisions.push(item);
-      } else {
-        seen.set(key, item.oldPath);
-      }
+    for (const problem of checkBatch(items)) {
+      if (problem.kind === 'invalid-name') continue;
+      const item = byPath.get(problem.oldPath);
+      if (item && !collisions.includes(item)) collisions.push(item);
     }
 
     return { collisions };
