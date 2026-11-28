@@ -7,6 +7,7 @@ import type {
   SmartRuleRequest,
   TypeRules,
 } from '../../../shared/types';
+import { cleanSteps } from '../../../shared/replace';
 
 /** The starting rule: the downloader's hash suffix. */
 export const DEFAULT_RULE = '^(?<base>.+)_[0-9a-f]{6}$';
@@ -70,7 +71,7 @@ export function initialRuleState(): RuleState {
 /** The rule a slot currently expresses, or undefined when it has none. */
 export function ruleSpecOf(slot: RuleSlot): RuleSpec | undefined {
   if (slot.mode === 'replace') {
-    const steps = slot.steps.filter((step) => step.find !== '' || step.replace !== '');
+    const steps = cleanSteps(slot.steps);
     return steps.length > 0 ? { kind: 'replace', steps } : undefined;
   }
 
