@@ -9,14 +9,11 @@ You describe the change once, by example:
 Chapter 1_bb5ec6   →   Chapter 1
 ```
 
-Renamer works out the pattern, shows every rename it intends to make, and only
+Renamer works out the rule, shows every rename it intends to make, and only
 touches a file when you press the button. Every run writes a journal and a
 `.ps1` undo script, so "undo" is a file operation, not a promise.
 
-![Tree view of the interface](design/shots/paper-tree.png)
-
-> The screenshot is the interface design, which is being ported into the app.
-> The engine, safety model, and undo are already implemented and tested.
+![Tree view of the interface](design/shots/app-tree-paper.png)
 
 ## Why another renamer
 
@@ -35,8 +32,16 @@ where a naive `_.*$` pattern would have destroyed titles like
 ## What it does
 
 - Renames **files**, **folders**, or **both** in one batch.
-- **Smart rules from examples** — type one current → desired pair; Renamer
-  infers the pattern. Ambiguous? It asks for up to three examples.
+- **Two rule languages** — *From examples* infers one keep-a-part pattern;
+  *Replace* runs ordered find → replace steps (literal or regex). When a pattern
+  cannot express the change — a prefix removed *and* a season number rewritten —
+  Renamer says so and offers Replace, instead of asking for more examples it
+  already has.
+- **Per-type rules** — with **Both**, switch off *Same rule for both* to give
+  files and folders their own rule. A type with no rule is left alone with a
+  visible warning, not listed as thousands of outliers.
+- **Honest counts** — rows the rule ran on and left unchanged are counted as
+  *already correct*, not hidden and not offered as work.
 - **Depth control** — the folder you scan is not always the level you rename.
   Point at `E:\Manga`, and rename only what sits three levels down.
   *From level N* renames everything from N down; *Only level N* renames exactly
@@ -82,7 +87,9 @@ system-wide.
 
 1. **Choose folder** — the tree you want to scan.
 2. **What to rename** — Folders, Files, or Both.
-3. **Rule** — type one current → desired example.
+3. **Rule** — type one current → desired example and press **Work out the rule**,
+   or switch to **Replace** and add find → replace steps. With **Both**, the
+   *Same rule for both* toggle gives files and folders separate rules.
 4. **Depth** — accept the learned level, or set it with − / +.
 5. **Review** — switch between List, Tree, Diff and Paths; untick anything you
    want left alone.
@@ -98,15 +105,15 @@ npm run dev        # Vite dev server + Electron window, hot reload
 npm start          # run the built bundle (what Start Renamer.cmd calls)
 npm run build      # production bundles -> out/
 npm run typecheck  # TypeScript, no emit
-npm test           # engine test suite (126 checks)
+npm test           # engine test suite (160 checks)
 npm run dist       # NSIS installer + portable exe -> release/
 ```
 
 ## Publishing a release
 
 ```powershell
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.2.0
+git push origin v0.2.0
 ```
 
 `.github/workflows/release.yml` typechecks, runs the engine tests, builds the

@@ -1,0 +1,83 @@
+/**
+ * Replace rules: an ordered list of find → replace steps.
+ *
+ * This is the second rule language. A Pattern rule can only keep one
+ * contiguous piece of a name; a Replace rule can rewrite it. Both end in the
+ * same `newName`, so the preview, batch checks, journal and undo are unchanged.
+ *
+ * Safety rules, shared by the engine and the editor so they cannot disagree:
+ * - a step must have find text;
+ * - a regex step must compile;
+ * - a regex step must not match the empty string (that would insert text
+ *   between every character).
+ */
+import type { ReplaceStep } from './types';
+
+/**
+ * Steps the editor left blank are not a rule. A row with find text is kept
+ * even when its replacement is empty: deleting text is the common case.
+ */
+export function cleanSteps(steps: readonly ReplaceStep[]): ReplaceStep[] {
+  return steps.filter((step) => step.find !== '' || step.replace !== '');
+}
+
+/** Why this step cannot run, or null when it can. */
+export function describeStepProblem(step: ReplaceStep): string | null {
+  if (!step.find) return 'Find text is empty';
+
+  if (!step.regex) return null;
+
+  let regex: RegExp;
+  try {
+    regex = new RegExp(step.find, 'g');
+  } catch (cause) {
+    const detail = cause instanceof Error ? cause.message : String(cause);
+    return `Invalid regex: ${detail}`;
+  }
+
+  // A global replace of an empty match inserts the replacement between every
+  // character. It is never what someone meant, and it can produce huge names.
+  regex.lastIndex = 0;
+  if (regex.test('')) return 'This regex can match an empty string';
+
+  return null;
+}
+
+/** The first unusable step, with its 1-based position. */
+export function firstStepProblem(
+  steps: readonly ReplaceStep[],
+): { index: number; message: string } | null {
+  for (let i = 0; i < steps.length; i++) {
+    const message = describeStepProblem(steps[i]);
+    if (message) return { index: i + 1, message };
+  }
+  return null;
+}
+
+/**
+ * Runs every step in order. The caller validates first; a blank find is
+ * skipped here so a half-typed editor can never loop.
+ */
+export function applyReplaceSteps(name: string, steps: readonly ReplaceStep[]): string {
+  let out = name;
+
+  for (const step of steps) {
+    if (!step.find) continue;
+
+    if (step.regex) {
+      out = out.replace(new RegExp(step.find, 'g'), step.replace);
+    } else {
+      // split/join keeps `$1` literal in a non-regex step.
+      out = out.split(step.find).join(step.replace);
+    }
+  }
+
+  return out;
+}
+
+/** A short, human-readable description of a step, for summaries. */
+export function describeStep(step: ReplaceStep): string {
+  const find = step.regex ? `/${step.find}/` : step.find;
+  const replace = step.replace === '' ? '(remove)' : step.replace;
+  return `${find} → ${replace}`;
+}

@@ -15,6 +15,7 @@ import { checkBatch } from '../shared/names';
 import { Verifier, type ItemSnapshot } from './verifier';
 import type {
   ApplyRequest,
+  InferRequest,
   ItemScope,
   RenameItem,
   RenameResult,
@@ -307,6 +308,7 @@ function registerIpc(): void {
       const scope: ItemScope = request.scope ?? 'folders';
       const items = await Renamer.scan(rootPath, {
         pattern: request.pattern,
+        rules: request.rules,
         scope,
         depthLevel: request.depthLevel,
         depthMode: request.depthMode,
@@ -314,10 +316,11 @@ function registerIpc(): void {
 
       const { collisions } = Renamer.checkCollisions(items);
       const existing = await Renamer.findExistingTargets(items);
+      const ruleGaps = Renamer.missingRules(scope, request.rules);
 
       approvedRoots.add(rootPath.toLowerCase());
 
-      return { rootPath, items, collisions, existing };
+      return { rootPath, items, collisions, existing, ruleGaps };
     } catch (cause) {
       return empty(errorMessage(cause));
     }
@@ -361,6 +364,13 @@ function registerIpc(): void {
 
   ipcMain.handle('rule:generateFromExamples', (_event, examples: Array<{ current: string; desired: string }>) =>
     Renamer.generateSmartRuleFromExamples(examples ?? []),
+  );
+
+  ipcMain.handle('rule:infer', (_event, request: InferRequest) =>
+    Renamer.inferRule(
+      request?.examples ?? [],
+      request?.mode === 'replace' ? 'replace' : 'pattern',
+    ),
   );
 
   ipcMain.handle('fs:apply', async (event, request: ApplyRequest): Promise<RenameResult> => {

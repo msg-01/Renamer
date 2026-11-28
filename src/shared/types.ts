@@ -64,6 +64,57 @@ export interface SmartRuleRequest {
   desired: string;
 }
 
+/** One find → replace step. */
+export interface ReplaceStep {
+  find: string;
+  /** Empty means "remove the match". `$1`… are honoured when `regex` is true. */
+  replace: string;
+  /** When true, `find` is a regular expression; otherwise it is literal text. */
+  regex: boolean;
+}
+
+/**
+ * A rule the engine can run.
+ *
+ * - `pattern` : one regex with a named `base` group; that group becomes the
+ *   new name (files keep their extension).
+ * - `replace` : ordered find → replace steps. For files they run on the name
+ *   without its extension, and the extension is kept.
+ */
+export type RuleSpec =
+  | { kind: 'pattern'; pattern: string }
+  | { kind: 'replace'; steps: ReplaceStep[] };
+
+/** Per-type rules, used when files and folders follow different conventions. */
+export interface TypeRules {
+  files?: RuleSpec;
+  folders?: RuleSpec;
+}
+
+/** Which rule slot a rule belongs to (not the same as `ItemType`). */
+export type RuleType = 'files' | 'folders';
+
+export interface InferRequest {
+  examples: SmartRuleRequest[];
+  /** Which rule language to try. */
+  mode: 'pattern' | 'replace';
+}
+
+/**
+ * What the engine could make of a set of examples.
+ *
+ * `reason` distinguishes "I need more evidence" from "this rule language
+ * cannot express what you asked for". The two need different advice, and the
+ * old single `ambiguous` flag could not tell them apart.
+ */
+export type InferResult =
+  | { ok: true; rule: RuleSpec; note?: string }
+  | {
+      ok: false;
+      reason: 'need-more' | 'cannot-express';
+      message: string;
+    };
+
 /**
  * How a scan's depth window is interpreted.
  * - 'from' : rename at level N and every level below it
@@ -85,7 +136,14 @@ export type DepthSource = 'auto' | 'scan' | 'example' | 'manual' | 'unclear';
 
 export interface ScanRequest {
   rootPath: string;
+  /** One Pattern rule for every in-scope item. Ignored when `rules` is given. */
   pattern?: string;
+  /**
+   * Per-type rules. When present, a type with no usable rule is left alone
+   * entirely (and reported in `ScanResult.ruleGaps`) instead of being listed
+   * as an outlier. That is what makes "Both" usable with one type unruled.
+   */
+  rules?: TypeRules;
   scope: ItemScope;
   /**
    * 1-based level below the root at which renaming starts (or is confined to,
@@ -103,6 +161,11 @@ export interface ScanResult {
   collisions: RenameItem[];
   /** Targets that already exist on disk and are not being renamed away. */
   existing: RenameItem[];
+  /**
+   * In-scope types that had no rule, so the scan offered none of them. The
+   * interface says so; it must never look like those items vanished.
+   */
+  ruleGaps?: RuleType[];
   error?: string;
 }
 
@@ -165,6 +228,11 @@ export interface RenamerApi {
   scan(request: ScanRequest): Promise<ScanResult>;
   generateRule(request: SmartRuleRequest): Promise<string | null>;
   generateRuleFromExamples(examples: SmartRuleRequest[]): Promise<string | null>;
+  /**
+   * Works out a rule (Pattern or Replace) from examples, and explains why it
+   * cannot when it cannot. Never returns a rule that fails its own examples.
+   */
+  inferRule(request: InferRequest): Promise<InferResult>;
   apply(request: ApplyRequest): Promise<RenameResult>;
   /** Old paths whose edited target already exists on disk. */
   checkTargets(request: TargetCheckRequest): Promise<string[]>;

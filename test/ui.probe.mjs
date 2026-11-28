@@ -338,6 +338,11 @@ async function main() {
     'Learned from this scan: most matches sit at level 3.',
   );
   check('folders-only scope finds the chapter folders', first.headTargets, '3');
+  check(
+    'the starting rule is labelled as a default, not as learned',
+    await evaluate(cdp, `document.querySelector('.pattern .label')?.textContent?.trim()`),
+    'Default rule',
+  );
 
   console.log('\n=== changing scope rescans, it does not lie ===');
   await evaluate(
@@ -770,6 +775,276 @@ async function main() {
   check(
     'the restored batch is selected again',
     await evaluate(cdp, `document.querySelector('.footer .lede b')?.textContent === '6'`),
+    true,
+  );
+
+  console.log('\n=== a rule per type, and Replace steps ===');
+
+  const clickRescan = `[...document.querySelectorAll('.bar-right button')].find((b) => b.textContent.trim() === 'Rescan')?.click()`;
+
+  check(
+    'the rule editor offers three languages',
+    await evaluate(
+      cdp,
+      `[...document.querySelectorAll('.modes button')].map((b) => b.textContent.trim())`,
+    ),
+    ['From examples', 'Regex', 'Replace'],
+  );
+  check(
+    'the same-rule switch is on for Both',
+    await evaluate(
+      cdp,
+      `document.querySelector('.same-rule button.link-switch')?.getAttribute('aria-checked')`,
+    ),
+    'true',
+  );
+  await shot(cdp, 'app-rail-same-rule.png');
+
+  await evaluate(cdp, `document.querySelector('.same-rule button.link-switch')?.click()`);
+  await sleep(200);
+
+  check(
+    'turning the link off shows one slot per type',
+    await evaluate(
+      cdp,
+      `[...document.querySelectorAll('[aria-label="Rule for"] button')].map((b) => b.textContent.trim())`,
+    ),
+    ['Folders', 'Files'],
+  );
+  check(
+    'and the rail says whose rule is on screen',
+    await evaluate(
+      cdp,
+      `document.querySelectorAll('.rail section')[1]?.querySelector('.hint')?.textContent`,
+    ),
+    'Files get their own rule.',
+  );
+
+  // Leave folders unruled: they must be announced, not turned into outliers.
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('[aria-label="Rule for"] button')].find((b) => b.textContent.trim() === 'Folders')?.click()`,
+  );
+  await sleep(200);
+  check(
+    'the new slot starts as a copy of the linked rule',
+    await evaluate(cdp, `document.querySelector('input[aria-label="Regular expression"]')?.value`),
+    '^(?<base>.+)_[0-9a-f]{6}$',
+  );
+
+  await evaluate(cdp, setRule(''));
+  await evaluate(cdp, clickRescan);
+  check(
+    'a type with no rule is announced',
+    await waitFor(
+      cdp,
+      `[...document.querySelectorAll('.rail .depth-note.warn')].some((p) => p.textContent.includes('No rule for Folders'))`,
+      160,
+    ),
+    true,
+  );
+  check(
+    'the warning says that type will not move',
+    await evaluate(
+      cdp,
+      `[...document.querySelectorAll('.rail .depth-note.warn')].find((p) => p.textContent.includes('No rule for Folders'))?.textContent?.replace(/\\s+/g, ' ').trim()`,
+    ),
+    'No rule for Folders — left alone. Nothing of that type will be renamed.',
+  );
+  check(
+    'the slot panel agrees: no rule, not "listed for manual edit"',
+    await evaluate(cdp, `document.querySelector('.pattern .label')?.textContent?.trim()`),
+    'No rule',
+  );
+  check(
+    'and the panel names the type that stays put',
+    await evaluate(cdp, `document.querySelector('.pattern .muted')?.textContent?.trim()`),
+    'Folders are left alone until you add a rule',
+  );
+  check(
+    'only the ruled type is previewed',
+    await waitFor(cdp, `document.querySelector('.head p b')?.textContent === '2'`, 160),
+    true,
+  );
+  await shot(cdp, 'app-rail-gap.png');
+  check(
+    'no folder row is offered',
+    await evaluate(
+      cdp,
+      `[...document.querySelectorAll('table tbody tr .old')].some((cell) => cell.textContent === 'الفصل 1 - DR 1_a1b2c3')`,
+    ),
+    false,
+  );
+
+  // Files: Replace instead of Pattern.
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('[aria-label="Rule for"] button')].find((b) => b.textContent.trim() === 'Files')?.click()`,
+  );
+  await sleep(200);
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.modes button')].find((b) => b.textContent.trim() === 'Replace')?.click()`,
+  );
+  await sleep(200);
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.rail .add')].find((b) => b.textContent.includes('Add step'))?.click()`,
+  );
+  await sleep(200);
+
+  const setStepField = (index, part, value) => `(() => {
+    const input = document.querySelector('input[aria-label="Step ${index} ${part}"]');
+    if (!input) return false;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    setter.call(input, ${JSON.stringify(value)});
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  })()`;
+
+  check('the step has a find field', await evaluate(cdp, setStepField(1, 'find', 'page_')), true);
+  await sleep(150);
+  check('and a replace field', await evaluate(cdp, setStepField(1, 'replace', 'pg-')), true);
+  await sleep(200);
+
+  check(
+    'the rail summarizes the step',
+    await evaluate(cdp, `document.querySelector('.pattern .label')?.textContent?.trim()`),
+    '1 step in use',
+  );
+  check(
+    'the summary reads like the change',
+    await evaluate(cdp, `document.querySelector('.step-summary li code')?.textContent`),
+    'page_ → pg-',
+  );
+
+  await evaluate(cdp, clickRescan);
+  check(
+    'the Replace rule drives the preview',
+    await waitFor(cdp, `document.querySelector('.head p b')?.textContent === '2'`, 160),
+    true,
+  );
+  const replaced = await evaluate(
+    cdp,
+    `[...document.querySelectorAll('table tbody tr')].map((row) => ({
+      name: row.querySelector('.old')?.textContent ?? null,
+      after: row.querySelector('.new')?.textContent ?? null,
+    }))`,
+  );
+  check(
+    'the extension is kept and only the stem is rewritten',
+    replaced.find((row) => row.name === 'page_01_a1b2c3.png')?.after,
+    'pg-01_a1b2c3.png',
+  );
+  check(
+    'a name the rule leaves alone is counted, not hidden',
+    await evaluate(
+      cdp,
+      `[...document.querySelectorAll('.count')].map((c) => c.textContent.replace(/\\s+/g, ' ').trim()).includes('6 already correct')`,
+    ),
+    true,
+  );
+  await shot(cdp, 'app-rail-replace.png');
+
+  console.log('\n=== the screenshot failure, through the interface ===');
+
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.modes button')].find((b) => b.textContent.trim() === 'From examples')?.click()`,
+  );
+  await sleep(200);
+  for (let i = 0; i < 2; i++) {
+    await evaluate(
+      cdp,
+      `[...document.querySelectorAll('.rail .add')].find((b) => b.textContent.includes('Add example'))?.click()`,
+    );
+    await sleep(150);
+  }
+
+  const blkomExamples = [
+    [
+      '[Blkom.com] Kusuriya no Hitorigoto 3rd Season Ep8 [720p].mp4',
+      'Kusuriya no Hitorigoto S3 Ep 08.mp4',
+    ],
+    [
+      '[Blkom.com] Kusuriya no Hitorigoto 3rd Season Ep7 [720p].mp4',
+      'Kusuriya no Hitorigoto S3 Ep 07.mp4',
+    ],
+    [
+      '[Blkom.com] Kusuriya no Hitorigoto 3rd Season Ep6 [720p].mp4',
+      'Kusuriya no Hitorigoto S3 Ep 06.mp4',
+    ],
+  ];
+
+  const fillExample = (index, current, desired) => `(async () => {
+    const block = document.querySelectorAll('.example')[${index}];
+    if (!block) return false;
+    const [cur, des] = block.querySelectorAll('input');
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    setter.call(cur, ${JSON.stringify(current)});
+    cur.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    setter.call(des, ${JSON.stringify(desired)});
+    des.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  })()`;
+
+  for (let i = 0; i < blkomExamples.length; i++) {
+    check(
+      `example ${i + 1} is filled in`,
+      await evaluate(cdp, fillExample(i, ...blkomExamples[i])),
+      true,
+    );
+    await sleep(150);
+  }
+
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.rail button')].find((b) => b.textContent.trim() === 'Work out the rule')?.click()`,
+  );
+  check(
+    'three filled examples are not called ambiguous',
+    await waitFor(
+      cdp,
+      `[...document.querySelectorAll('.rail .depth-note.warn')].some((p) => p.textContent.includes('switch to Replace'))`,
+      160,
+    ),
+    true,
+  );
+  check(
+    'and the app does not ask for examples it already has',
+    await evaluate(
+      cdp,
+      `[...document.querySelectorAll('.rail .depth-note.warn')].some((p) => p.textContent.includes('Add a second and third'))`,
+    ),
+    false,
+  );
+
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.rail .add')].find((b) => b.textContent.includes('Switch to Replace'))?.click()`,
+  );
+  await sleep(200);
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.rail button')].find((b) => b.textContent.trim() === 'Work out steps')?.click()`,
+  );
+  check(
+    'the steps are filled in from the examples',
+    await waitFor(cdp, `document.querySelectorAll('.step-edit').length >= 3`, 200),
+    true,
+  );
+  check(
+    'and the preview is rebuilt under them',
+    await waitFor(cdp, `document.querySelector('.head p b')?.textContent === '0'`, 200),
+    true,
+  );
+  check(
+    'the rail says the steps came from the examples',
+    await evaluate(
+      cdp,
+      `document.querySelector('.pattern-note')?.textContent?.includes('Generated from your examples') ?? false`,
+    ),
     true,
   );
 

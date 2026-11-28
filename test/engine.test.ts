@@ -4,6 +4,7 @@ import os from 'os';
 import assert from 'assert';
 import { Renamer } from '../src/main/renamer.ts';
 import { describeNameProblem } from '../src/shared/names.ts';
+import { applyReplaceSteps } from '../src/shared/replace.ts';
 import { dominantDepth, withinDepth } from '../src/shared/depth.ts';
 
 const HASH_RULE = '^(?<base>.+)_[0-9a-f]{6}$';
@@ -551,6 +552,242 @@ async function main() {
   check(
     'the edited name is on disk',
     (await fs.readdir(manualDir)).includes('alpha'),
+    true,
+  );
+
+  console.log('\n=== 20. Replace rules, and a rule per type ===');
+
+  const blkom = [
+    {
+      current: '[Blkom.com] Kusuriya no Hitorigoto 3rd Season Ep8 [720p].mp4',
+      desired: 'Kusuriya no Hitorigoto S3 Ep 08.mp4',
+    },
+    {
+      current: '[Blkom.com] Kusuriya no Hitorigoto 3rd Season Ep7 [720p].mp4',
+      desired: 'Kusuriya no Hitorigoto S3 Ep 07.mp4',
+    },
+    {
+      current: '[Blkom.com] Kusuriya no Hitorigoto 3rd Season Ep6 [720p].mp4',
+      desired: 'Kusuriya no Hitorigoto S3 Ep 06.mp4',
+    },
+  ];
+
+  const asPattern = Renamer.inferRule(blkom, 'pattern');
+  check('a rewrite is refused by the pattern language', asPattern.ok, false);
+  check(
+    'and the reason is "cannot express", not "add examples"',
+    !asPattern.ok && asPattern.reason,
+    'cannot-express',
+  );
+
+  const oneRewrite = Renamer.inferRule([blkom[0]], 'pattern');
+  check(
+    'one rewrite example does not ask for more examples',
+    !oneRewrite.ok && oneRewrite.reason,
+    'cannot-express',
+  );
+
+  const asReplace = Renamer.inferRule(blkom, 'replace');
+  check('the replace language can express it', asReplace.ok, true);
+
+  const replaceSteps =
+    asReplace.ok && asReplace.rule.kind === 'replace' ? asReplace.rule.steps : [];
+  check('first step removes the downloader tag', replaceSteps[0]?.find, '^\\[Blkom\\.com\\] ');
+  check('second step removes the quality tag', replaceSteps[1]?.find, ' \\[720p\\]$');
+  check(
+    'every example is reproduced exactly',
+    replaceSteps.length > 0 &&
+      blkom.every((example) => {
+        const stem = example.current.replace(/\.mp4$/, '');
+        const want = example.desired.replace(/\.mp4$/, '');
+        return applyReplaceSteps(stem, replaceSteps) === want;
+      }),
+    true,
+  );
+
+  const oneReplace = Renamer.inferRule([blkom[0]], 'replace');
+  check('one example cannot teach a replace rule', oneReplace.ok, false);
+  check(
+    'and it asks for a second example',
+    !oneReplace.ok && oneReplace.reason,
+    'need-more',
+  );
+
+  const hashInfer = Renamer.inferRule(
+    [{ current: 'Chapter 1_bb5ec6', desired: 'Chapter 1' }],
+    'pattern',
+  );
+  check(
+    'a hash example still learns the hash pattern',
+    hashInfer.ok && hashInfer.rule.kind === 'pattern' ? hashInfer.rule.pattern : null,
+    HASH_RULE,
+  );
+
+  const affixInfer = Renamer.inferRule([{ current: '[Alpha]', desired: 'Alpha' }], 'pattern');
+  check(
+    'one plain affix example still asks for more evidence',
+    !affixInfer.ok && affixInfer.reason,
+    'need-more',
+  );
+
+  const differentAffixes = Renamer.inferRule(
+    [
+      { current: '[Alpha] One', desired: 'One' },
+      { current: 'Two (Beta)', desired: 'Two' },
+    ],
+    'pattern',
+  );
+  check(
+    'different affixes need Replace, not another example',
+    !differentAffixes.ok && differentAffixes.reason,
+    'cannot-express',
+  );
+
+  // Literal and regex steps, including the money-shaped `$` trap.
+  check(
+    'regex steps can use captures',
+    applyReplaceSteps('Ep8', [{ find: 'Ep(\\d)', replace: 'Ep 0$1', regex: true }]),
+    'Ep 08',
+  );
+  check(
+    'literal steps keep $ literal',
+    applyReplaceSteps('cost $5', [{ find: '$5', replace: '$6', regex: false }]),
+    'cost $6',
+  );
+  check(
+    'steps run in order',
+    applyReplaceSteps('a b', [
+      { find: 'a', replace: 'b', regex: false },
+      { find: 'b', replace: 'c', regex: false },
+    ]),
+    'c c',
+  );
+
+  const replaceDir = await fs.mkdtemp(path.join(os.tmpdir(), 'renamer-replace-'));
+  await fs.mkdir(path.join(replaceDir, 'Season 3_abc123'), { recursive: true });
+  for (const name of [
+    '[Blkom.com] Kusuriya no Hitorigoto 3rd Season Ep8 [720p].mp4',
+    '[Blkom.com] Kusuriya no Hitorigoto 3rd Season Ep7 [720p].mp4',
+    '[Blkom.com] Kusuriya no Hitorigoto 3rd Season Ep10 [720p].mp4',
+    'Kusuriya no Hitorigoto S3 Ep 01.mp4',
+  ]) {
+    await fs.writeFile(path.join(replaceDir, name), 'x');
+  }
+
+  const fileRule = { kind: 'replace' as const, steps: replaceSteps };
+  const replaceItems = await Renamer.scan(replaceDir, {
+    scope: 'files',
+    rules: { files: fileRule },
+  });
+
+  const ep10 = replaceItems.find((item) => item.oldName.includes('Ep10'));
+  check('replace rules reach the engine', ep10?.status, 'PENDING');
+  check('the extension is kept', ep10?.newName.endsWith('.mp4'), true);
+  check(
+    'a two-digit episode is not over-padded',
+    ep10?.newName,
+    'Kusuriya no Hitorigoto S3 Ep 10.mp4',
+  );
+
+  const already = replaceItems.find((item) => item.oldName.includes('S3 Ep 01'));
+  check('an already-correct name is skipped', already?.status, 'SKIPPED');
+  check('but it is not an outlier', already?.matched, true);
+  check('and it says why', already?.error, 'Rule produces no change');
+
+  const unruledItems = await Renamer.scan(replaceDir, {
+    scope: 'both',
+    rules: { files: fileRule },
+  });
+  check(
+    'a type with no rule is left out of the scan entirely',
+    unruledItems.every((item) => item.type === 'file'),
+    true,
+  );
+  check(
+    'and the gap is reported',
+    Renamer.missingRules('both', { files: fileRule }),
+    ['folders'],
+  );
+
+  const bothItems = await Renamer.scan(replaceDir, {
+    scope: 'both',
+    rules: {
+      files: fileRule,
+      folders: { kind: 'pattern', pattern: HASH_RULE },
+    },
+  });
+  const folderItem = bothItems.find((item) => item.type === 'directory');
+  check('each type uses its own rule', folderItem?.newName, 'Season 3');
+  check('and the file rule still applies', ep10?.newName, 'Kusuriya no Hitorigoto S3 Ep 10.mp4');
+
+  const scanError = async (rules: Parameters<typeof Renamer.scan>[1]['rules']) => {
+    try {
+      await Renamer.scan(replaceDir, { scope: 'files', rules });
+      return '';
+    } catch (cause) {
+      return cause instanceof Error ? cause.message : String(cause);
+    }
+  };
+
+  check(
+    'an invalid regex stops the scan with a reason',
+    (await scanError({ files: { kind: 'pattern', pattern: '([' } })).includes(
+      'invalid regular expression',
+    ),
+    true,
+  );
+  check(
+    'a step with no find text is refused',
+    (
+      await scanError({
+        files: { kind: 'replace', steps: [{ find: '', replace: 'x', regex: false }] },
+      })
+    ).includes('Find text is empty'),
+    true,
+  );
+  check(
+    'a regex that can match empty is refused',
+    (
+      await scanError({
+        files: { kind: 'replace', steps: [{ find: 'a*', replace: 'x', regex: true }] },
+      })
+    ).includes('empty string'),
+    true,
+  );
+
+  const illegalItems = await Renamer.scan(replaceDir, {
+    scope: 'files',
+    rules: {
+      files: {
+        kind: 'replace',
+        steps: [{ find: 'Ep8', replace: 'a/b', regex: false }],
+      },
+    },
+  });
+  const illegal = illegalItems.find((item) => item.oldName.includes('Ep8'));
+  check('a step cannot introduce a path separator', illegal?.status, 'FAILED');
+  check('and the row says why', illegal?.error, 'Contains characters Windows forbids');
+
+  const applyItems = await Renamer.scan(replaceDir, {
+    scope: 'files',
+    rules: { files: fileRule },
+  });
+  const applyResult = await Renamer.applyRenames(
+    applyItems.filter((item) => item.status === 'PENDING'),
+    replaceDir,
+    'standard',
+  );
+  check('replace rules reach disk', applyResult.renamedCount, 3);
+
+  const afterApply = await fs.readdir(replaceDir);
+  check(
+    'the padded name is on disk',
+    afterApply.includes('Kusuriya no Hitorigoto S3 Ep 08.mp4'),
+    true,
+  );
+  check(
+    'the two-digit name is on disk',
+    afterApply.includes('Kusuriya no Hitorigoto S3 Ep 10.mp4'),
     true,
   );
 

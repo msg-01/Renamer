@@ -6,9 +6,9 @@ import type {
   ItemScope,
   RenameItem,
   RenameResult,
+  RuleType,
   RunInfo,
   ScanResult,
-  SmartRuleRequest,
   VerificationLevel,
 } from '../../shared/types';
 import { MAX_LEVEL, depthCounts, dominantDepth, withinDepth } from '../../shared/depth';
@@ -33,8 +33,13 @@ import {
   type TreeNode,
 } from './lib/preview';
 import { count } from './lib/format';
-
-const DEFAULT_RULE = '^(?<base>.+)_[0-9a-f]{6}$';
+import {
+  initialRuleState,
+  scanRule,
+  slotTypeFor,
+  type RuleSlot,
+  type RuleState,
+} from './lib/rules';
 
 type Theme = 'paper' | 'darkroom';
 type Depth = { mode: DepthMode; level: number; source: DepthSource };
@@ -54,11 +59,7 @@ export default function App() {
   const [version, setVersion] = useState('');
   const [rootPath, setRootPath] = useState('');
   const [scope, setScope] = useState<ItemScope>('folders');
-  const [ruleMode, setRuleMode] = useState<'smart' | 'regex'>('smart');
-  const [pattern, setPattern] = useState(DEFAULT_RULE);
-  const [examples, setExamples] = useState<SmartRuleRequest[]>([{ current: '', desired: '' }]);
-  const [inferred, setInferred] = useState<string | null>(null);
-  const [ambiguous, setAmbiguous] = useState(false);
+  const [rules, setRules] = useState<RuleState>(initialRuleState);
   const [outlierMode, setOutlierMode] = useState<'bucket' | 'inline'>('bucket');
   const [level, setLevel] = useState<VerificationLevel>('verification');
   const [depth, setDepth] = useState<Depth>({ mode: 'from', level: 1, source: 'auto' });
@@ -80,6 +81,18 @@ export default function App() {
   const applyDepth = useCallback((next: Depth) => {
     depthRef.current = next;
     setDepth(next);
+  }, []);
+
+  /**
+   * The rules currently in force, readable synchronously.
+   *
+   * Inference updates a slot and immediately rescans; React state would still
+   * be one render behind at that point, and the scan would run the old rule.
+   */
+  const rulesRef = useRef(rules);
+  const applyRules = useCallback((next: RuleState) => {
+    rulesRef.current = next;
+    setRules(next);
   }, []);
 
   useEffect(() => {
@@ -108,7 +121,7 @@ export default function App() {
   const runScan = useCallback(
     async (
       target: string,
-      activePattern: string,
+      activeRules: RuleState,
       activeScope: ItemScope,
       depthState: Depth,
       keepNotice = false,
@@ -121,7 +134,7 @@ export default function App() {
       try {
         const result = await window.renamer.scan({
           rootPath: target,
-          pattern: activePattern.trim() || undefined,
+          ...scanRule(activeRules, activeScope),
           scope: activeScope,
         });
 
@@ -211,9 +224,9 @@ export default function App() {
       setSelected(new Set());
       setExpanded(new Set());
       applyDepth(fresh);
-      await runScan(picked, pattern, scope, fresh);
+      await runScan(picked, rulesRef.current, scope, fresh);
     },
-    [depth.mode, pattern, scope, runScan],
+    [depth.mode, scope, runScan],
   );
 
   const pickFolder = async () => {
@@ -238,39 +251,96 @@ export default function App() {
 
   const rescan = () => {
     if (!rootPath) return;
-    void runScan(rootPath, pattern, scope, depth);
+    void runScan(rootPath, rulesRef.current, scope, depth);
   };
 
   // Scope is a scan parameter, so changing it must not leave a preview that
   // was built under the old one. Depth is not: it is applied to the result.
   const changeScope = (next: ItemScope) => {
     setScope(next);
-    if (rootPath) void runScan(rootPath, pattern, next, depth);
+    if (rootPath) void runScan(rootPath, rulesRef.current, next, depth);
   };
 
-  const inferRule = async () => {
-    const filled = examples.filter((e) => e.current.trim() && e.desired.trim());
+  /**
+   * Edits the visible rule slot.
+   *
+   * With "Same rule for both" on, both slots move together, so turning the
+   * toggle off leaves two identical rules that can then diverge.
+   */
+  const updateSlot = (patch: Partial<RuleSlot>) => {
+    const current = rulesRef.current;
+    const type = slotTypeFor(scope, current);
+    const mirror = scope === 'both' && current.sameRule;
+
+    applyRules({
+      ...current,
+      files: mirror || type === 'files' ? { ...current.files, ...patch } : current.files,
+      folders: mirror || type === 'folders' ? { ...current.folders, ...patch } : current.folders,
+    });
+  };
+
+  const changeSameRule = (next: boolean) => {
+    const current = rulesRef.current;
+
+    if (!next) {
+      applyRules({ ...current, sameRule: false });
+      return;
+    }
+
+    // Turning the link back on has to pick a side. The slot on screen wins,
+    // and the resulting rule is visible immediately, so nothing is hidden.
+    const source = current[slotTypeFor(scope, current)];
+    const merged: RuleState = {
+      ...current,
+      sameRule: true,
+      files: { ...source },
+      folders: { ...source },
+    };
+    applyRules(merged);
+
+    // The hidden type's rule just changed; a stale preview would be a lie.
+    if (rootPath) void runScan(rootPath, merged, scope, depth);
+  };
+
+  const changeActiveType = (type: RuleType) => {
+    applyRules({ ...rulesRef.current, active: type });
+  };
+
+  const inferRule = async (override?: 'pattern' | 'replace') => {
+    const current = rulesRef.current;
+    const source = current[slotTypeFor(scope, current)];
+    const filled = source.examples.filter((e) => e.current.trim() && e.desired.trim());
     if (filled.length === 0) return;
+
+    const mode = override ?? (source.mode === 'replace' ? 'replace' : 'pattern');
 
     setBusy('rule');
     try {
-      let chosen: string | null = null;
-      const single = await window.renamer.generateRule(filled[0]);
-      if (single) {
-        chosen = single;
-      } else if (filled.length >= 2) {
-        chosen = await window.renamer.generateRuleFromExamples(filled);
-      }
+      const result = await window.renamer.inferRule({ examples: filled, mode });
 
-      if (!chosen) {
-        setInferred(null);
-        setAmbiguous(true);
+      if (!result.ok) {
+        updateSlot({
+          inferProblem: { kind: result.reason, message: result.message },
+          note: null,
+        });
         return;
       }
 
-      setPattern(chosen);
-      setInferred(chosen);
-      setAmbiguous(false);
+      if (result.rule.kind === 'pattern') {
+        updateSlot({
+          pattern: result.rule.pattern,
+          patternSource: 'inferred',
+          inferProblem: null,
+          note: result.note ?? null,
+        });
+      } else {
+        updateSlot({
+          steps: result.rule.steps,
+          stepsSource: 'inferred',
+          inferProblem: null,
+          note: result.note ?? null,
+        });
+      }
 
       // A path-shaped example carries a real level. A bare name cannot say
       // where it lives, so it leaves the window alone.
@@ -286,7 +356,7 @@ export default function App() {
       if (fromExample !== null) applyDepth(nextDepth);
 
       // A new rule with an old preview would be a lie; rescan it.
-      if (rootPath) await runScan(rootPath, chosen, scope, nextDepth);
+      if (rootPath) await runScan(rootPath, rulesRef.current, scope, nextDepth);
     } finally {
       setBusy(null);
     }
@@ -471,6 +541,18 @@ export default function App() {
 
   const readyCount = windowTargets.length;
   const needCount = useMemo(() => inWindow.filter((item) => !item.matched).length, [inWindow]);
+  /**
+   * Rows the rule ran on and left exactly as they were. They are not targets
+   * and not outliers, so without this count a fully-correct folder would look
+   * empty after a rescan.
+   */
+  const unchangedCount = useMemo(
+    () =>
+      inWindow.filter(
+        (item) => item.matched && item.status === 'SKIPPED' && item.newName === item.oldName,
+      ).length,
+    [inWindow],
+  );
   const failedCount = useMemo(
     () => inWindow.filter((item) => item.status === 'FAILED').length,
     [inWindow],
@@ -511,7 +593,7 @@ export default function App() {
         });
       }
 
-      await runScan(scan.rootPath, pattern, scope, depth, true);
+      await runScan(scan.rootPath, rulesRef.current, scope, depth, true);
     } catch (cause) {
       setNotice({
         kind: 'error',
@@ -553,7 +635,7 @@ export default function App() {
       }
       if (rootPath) {
         await loadRuns(rootPath);
-        await runScan(rootPath, pattern, scope, depth, true);
+        await runScan(rootPath, rulesRef.current, scope, depth, true);
       }
     } catch (cause) {
       setNotice({
@@ -635,15 +717,12 @@ export default function App() {
         <Rail
           scope={scope}
           onScope={changeScope}
-          ruleMode={ruleMode}
-          onRuleMode={setRuleMode}
-          pattern={pattern}
-          onPattern={setPattern}
-          examples={examples}
-          onExamples={setExamples}
+          rule={rules}
+          onSlot={updateSlot}
+          onSameRule={changeSameRule}
+          onActiveType={changeActiveType}
           onInfer={() => void inferRule()}
-          inferred={inferred}
-          ambiguous={ambiguous}
+          ruleGaps={scan?.ruleGaps ?? []}
           depthMode={depth.mode}
           depthLevel={depth.level}
           depthSource={depth.source}
@@ -713,6 +792,12 @@ export default function App() {
                   <span className="count warn">
                     <i aria-hidden="true" />
                     <em>{count(needCount)}</em> need you
+                  </span>
+                )}
+                {unchangedCount > 0 && (
+                  <span className="count idle">
+                    <i aria-hidden="true" />
+                    <em>{count(unchangedCount)}</em> already correct
                   </span>
                 )}
                 {conflictCount + failedCount > 0 && (

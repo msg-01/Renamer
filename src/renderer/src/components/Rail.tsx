@@ -3,10 +3,18 @@ import type {
   DepthMode,
   DepthSource,
   ItemScope,
+  ReplaceStep,
+  RuleType,
   SmartRuleRequest,
   VerificationLevel,
 } from '../../../shared/types';
 import { MAX_LEVEL } from '../../../shared/depth';
+import { cleanSteps, describeStep, firstStepProblem } from '../../../shared/replace';
+import {
+  slotTypeFor,
+  type RuleSlot,
+  type RuleState,
+} from '../lib/rules';
 import { CheckIcon, PlusIcon } from './Icons';
 
 function RailSection({
@@ -59,18 +67,17 @@ function Segmented<T extends string>({
   );
 }
 
+const TYPE_LABEL: Record<RuleType, string> = { files: 'Files', folders: 'Folders' };
+
 export function Rail({
   scope,
   onScope,
-  ruleMode,
-  onRuleMode,
-  pattern,
-  onPattern,
-  examples,
-  onExamples,
+  rule,
+  onSlot,
+  onSameRule,
+  onActiveType,
   onInfer,
-  inferred,
-  ambiguous,
+  ruleGaps,
   depthMode,
   depthLevel,
   depthSource,
@@ -85,15 +92,12 @@ export function Rail({
 }: {
   scope: ItemScope;
   onScope: (next: ItemScope) => void;
-  ruleMode: 'smart' | 'regex';
-  onRuleMode: (next: 'smart' | 'regex') => void;
-  pattern: string;
-  onPattern: (next: string) => void;
-  examples: SmartRuleRequest[];
-  onExamples: (next: SmartRuleRequest[]) => void;
+  rule: RuleState;
+  onSlot: (patch: Partial<RuleSlot>) => void;
+  onSameRule: (next: boolean) => void;
+  onActiveType: (next: RuleType) => void;
   onInfer: () => void;
-  inferred: string | null;
-  ambiguous: boolean;
+  ruleGaps: RuleType[];
   depthMode: DepthMode;
   depthLevel: number;
   depthSource: DepthSource;
@@ -106,13 +110,46 @@ export function Rail({
   busy: boolean;
   depthLocked: boolean;
 }) {
+  const slotType = slotTypeFor(scope, rule);
+  const slot = rule[slotType];
+
   const setExample = (index: number, patch: Partial<SmartRuleRequest>) => {
-    onExamples(examples.map((example, i) => (i === index ? { ...example, ...patch } : example)));
+    onSlot({
+      examples: slot.examples.map((example, i) =>
+        i === index ? { ...example, ...patch } : example,
+      ),
+      inferProblem: null,
+    });
   };
 
-  const first = examples[0] ?? { current: '', desired: '' };
-  const firstComplete = first.current.trim().length > 0 && first.desired.trim().length > 0;
-  const filled = examples.filter((e) => e.current.trim() && e.desired.trim()).length;
+  const setStep = (index: number, patch: Partial<ReplaceStep>) => {
+    onSlot({
+      steps: slot.steps.map((step, i) => (i === index ? { ...step, ...patch } : step)),
+      stepsSource: 'typed',
+      inferProblem: null,
+    });
+  };
+
+  const filled = slot.examples.filter((e) => e.current.trim() && e.desired.trim()).length;
+  /** Any complete pair can teach a rule; it need not be the first row. */
+  const canInfer = filled > 0;
+  const stepsInUse = cleanSteps(slot.steps);
+  const stepProblem = firstStepProblem(stepsInUse);
+
+  // "Both" with the link off is the only mode where an empty slot means
+  // "this type is left alone". In single-rule mode an empty rule deliberately
+  // lists names for manual edit, so the copy must not be shared.
+  const perType = scope === 'both' && !rule.sameRule;
+  const hasRule = slot.mode === 'replace' ? stepsInUse.length > 0 : slot.pattern.trim() !== '';
+
+  const ruleHint =
+    scope === 'both' && !rule.sameRule
+      ? `${TYPE_LABEL[slotType]} get their own rule.`
+      : scope === 'files'
+        ? 'Files only. Show one rename; Renamer works out the pattern.'
+        : scope === 'folders'
+          ? 'Folders only. Show one rename; Renamer works out the pattern.'
+          : 'One rule for files and folders.';
 
   const depthHint =
     depthSource === 'example'
@@ -147,31 +184,87 @@ export function Rail({
             { value: 'both', label: 'Both', hint: 'Rename files and folders' },
           ]}
         />
+
+        {scope === 'both' && (
+          <>
+            <div className="same-rule">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={rule.sameRule}
+                aria-label="Same rule for files and folders"
+                className="link-switch"
+                disabled={busy}
+                onClick={() => onSameRule(!rule.sameRule)}
+              >
+                <span className="knob" aria-hidden="true" />
+              </button>
+              <span>
+                <b>Same rule for both</b>
+                <small>
+                  {rule.sameRule
+                    ? 'Files and folders follow one rule.'
+                    : 'Files and folders have their own rule.'}
+                </small>
+              </span>
+            </div>
+
+            {!rule.sameRule && (
+              <div style={{ marginTop: 8 }}>
+                <Segmented<RuleType>
+                  label="Rule for"
+                  value={slotType}
+                  onChange={onActiveType}
+                  disabled={busy}
+                  options={[
+                    { value: 'folders', label: 'Folders' },
+                    { value: 'files', label: 'Files' },
+                  ]}
+                />
+              </div>
+            )}
+          </>
+        )}
       </RailSection>
 
-      <RailSection title="Rule" hint="Show one rename; Renamer works out the pattern.">
+      <RailSection title="Rule" hint={ruleHint}>
+        {ruleGaps.length > 0 && (
+          <p className="depth-note warn">
+            No rule for {ruleGaps.map((type) => TYPE_LABEL[type]).join(' and ')} — left alone.
+            Nothing of {ruleGaps.length === 1 ? 'that type' : 'those types'} will be renamed.
+          </p>
+        )}
+
         <div className="modes" role="tablist" aria-label="Rule input">
           <button
             type="button"
             role="tab"
-            aria-selected={ruleMode === 'smart'}
-            onClick={() => onRuleMode('smart')}
+            aria-selected={slot.mode === 'smart'}
+            onClick={() => onSlot({ mode: 'smart', inferProblem: null })}
           >
             From examples
           </button>
           <button
             type="button"
             role="tab"
-            aria-selected={ruleMode === 'regex'}
-            onClick={() => onRuleMode('regex')}
+            aria-selected={slot.mode === 'regex'}
+            onClick={() => onSlot({ mode: 'regex', inferProblem: null })}
           >
             Regex
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={slot.mode === 'replace'}
+            onClick={() => onSlot({ mode: 'replace', inferProblem: null })}
+          >
+            Replace
+          </button>
         </div>
 
-        {ruleMode === 'smart' ? (
+        {slot.mode !== 'regex' && (
           <>
-            {examples.map((example, index) => (
+            {slot.examples.map((example, index) => (
               <div className="example" key={index}>
                 <input
                   className="field"
@@ -194,77 +287,221 @@ export function Rail({
                   placeholder={index === 0 ? 'Chapter 1' : 'Chapter 2'}
                   onChange={(event) => setExample(index, { desired: event.target.value })}
                   onKeyDown={(event) => {
-                    if (event.key === 'Enter' && firstComplete && !busy) onInfer();
+                    if (event.key === 'Enter' && canInfer && !busy) onInfer();
                   }}
                 />
               </div>
             ))}
 
-            {examples.length < 3 && (
+            {slot.examples.length < 3 && (
               <button
                 type="button"
                 className="add"
                 disabled={busy}
-                onClick={() => onExamples([...examples, { current: '', desired: '' }])}
+                onClick={() => onSlot({ examples: [...slot.examples, { current: '', desired: '' }] })}
               >
                 <PlusIcon /> Add example
               </button>
-            )}
-
-            {ambiguous && (
-              <p className="depth-note warn">
-                That example can be explained more than one way. Add a second and third so the app
-                can pin the rule down.
-              </p>
             )}
 
             <button
               type="button"
               className="quiet"
               style={{ width: '100%', marginTop: 10, padding: '6px 9px' }}
-              disabled={!firstComplete || busy}
+              disabled={!canInfer || busy}
               onClick={onInfer}
             >
-              {ambiguous ? 'Try with all examples' : 'Work out the rule'}
+              {slot.mode === 'replace'
+                ? 'Work out steps'
+                : slot.inferProblem
+                  ? 'Try with all examples'
+                  : 'Work out the rule'}
             </button>
-          </>
-        ) : (
-          <>
-            <div style={{ marginTop: 10 }}>
-              <input
-                className="field"
-                style={{ fontFamily: 'var(--mono)' }}
-                value={pattern}
-                disabled={busy}
-                spellCheck={false}
-                aria-label="Regular expression"
-                onChange={(event) => onPattern(event.target.value)}
-              />
-            </div>
-            <p className="depth-note">
-              Needs a named group <code>(?&lt;base&gt;…)</code> — that is the part kept as the new
-              name.
-            </p>
           </>
         )}
 
-        <div className="pattern">
+        {slot.mode === 'regex' && (
+          <div style={{ marginTop: 10 }}>
+            <input
+              className="field"
+              style={{ fontFamily: 'var(--mono)' }}
+              value={slot.pattern}
+              disabled={busy}
+              spellCheck={false}
+              aria-label="Regular expression"
+              onChange={(event) =>
+                onSlot({
+                  pattern: event.target.value,
+                  patternSource: 'typed',
+                  inferProblem: null,
+                })
+              }
+            />
+            <p className="depth-note">
+              Needs a named group <code>(?&lt;base&gt;…)</code> — that is the part kept as the
+              new name.
+            </p>
+          </div>
+        )}
+
+        {slot.inferProblem && (
+          <>
+            <p className="depth-note warn">{slot.inferProblem.message}</p>
+            {slot.inferProblem.kind === 'cannot-express' && slot.mode !== 'replace' && (
+              <button
+                type="button"
+                className="add"
+                disabled={busy}
+                onClick={() =>
+                  onSlot({
+                    mode: 'replace',
+                    inferProblem: null,
+                    note: 'Describe the changes as find → replace steps, then press Work out steps.',
+                  })
+                }
+              >
+                Switch to Replace →
+              </button>
+            )}
+          </>
+        )}
+
+        {slot.mode === 'replace' && (
+          <>
+            {slot.steps.length === 0 ? (
+              <p className="depth-note">
+                Steps run in order on the name without its extension. Files keep their extension.
+              </p>
+            ) : (
+              slot.steps.map((step, index) => (
+                <div className="step-edit" key={index}>
+                  <div className="step-line">
+                    <input
+                      className="field"
+                      value={step.find}
+                      disabled={busy}
+                      spellCheck={false}
+                      aria-label={`Step ${index + 1} find`}
+                      placeholder="Find"
+                      onChange={(event) => setStep(index, { find: event.target.value })}
+                    />
+                    <span className="arrow" aria-hidden="true">
+                      →
+                    </span>
+                    <input
+                      className="field"
+                      value={step.replace}
+                      disabled={busy}
+                      spellCheck={false}
+                      aria-label={`Step ${index + 1} replace`}
+                      placeholder="(remove)"
+                      onChange={(event) => setStep(index, { replace: event.target.value })}
+                    />
+                  </div>
+                  <div className="step-tools">
+                    <button
+                      type="button"
+                      className="chip"
+                      aria-pressed={step.regex}
+                      title="Treat Find as a regular expression; $1… are allowed in Replace"
+                      disabled={busy}
+                      onClick={() => setStep(index, { regex: !step.regex })}
+                    >
+                      .* regex
+                    </button>
+                    <span className="step-n">Step {index + 1}</span>
+                    <button
+                      type="button"
+                      className="chip"
+                      aria-label={`Remove step ${index + 1}`}
+                      disabled={busy}
+                      onClick={() =>
+                        onSlot({
+                          steps: slot.steps.filter((_, i) => i !== index),
+                          stepsSource: 'typed',
+                          inferProblem: null,
+                        })
+                      }
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+
+            <button
+              type="button"
+              className="add"
+              disabled={busy}
+              onClick={() =>
+                onSlot({
+                  steps: [...slot.steps, { find: '', replace: '', regex: false }],
+                  stepsSource: 'typed',
+                  inferProblem: null,
+                })
+              }
+            >
+              <PlusIcon /> Add step
+            </button>
+
+            {stepProblem && (
+              <p className="depth-note warn">
+                Step {stepProblem.index}: {stepProblem.message}.
+              </p>
+            )}
+          </>
+        )}
+
+        <div className={!hasRule && perType ? 'pattern warn' : 'pattern'}>
           <div className="label">
-            {inferred && inferred === pattern && ruleMode === 'smart' ? (
+            {!hasRule && perType ? (
+              'No rule'
+            ) : slot.mode === 'replace' ? (
+              `${stepsInUse.length} step${stepsInUse.length === 1 ? '' : 's'} in use`
+            ) : slot.patternSource === 'inferred' ? (
               <>
-                <CheckIcon /> Learned from {filled === 1 ? '1 example' : `${filled} examples`}
+                <CheckIcon /> Learned from {filled} {filled === 1 ? 'example' : 'examples'}
               </>
+            ) : slot.patternSource === 'default' ? (
+              'Default rule'
             ) : (
               'Rule in use'
             )}
           </div>
-          <code>
-            {pattern || (
-              <span style={{ color: 'var(--muted)' }}>
-                no pattern — names are listed for manual edit
-              </span>
-            )}
-          </code>
+
+          {!hasRule && perType ? (
+            <span className="muted">
+              {TYPE_LABEL[slotType]} are left alone until you add a rule
+            </span>
+          ) : slot.mode === 'replace' ? (
+            stepsInUse.length === 0 ? (
+              <span className="muted">No steps — names are listed for manual edit</span>
+            ) : (
+              <ol className="step-summary">
+                {stepsInUse.slice(0, 4).map((step, index) => (
+                  <li key={index}>
+                    <code>{describeStep(step)}</code>
+                  </li>
+                ))}
+                {stepsInUse.length > 4 && <li>+{stepsInUse.length - 4} more</li>}
+              </ol>
+            )
+          ) : (
+            <code>
+              {slot.pattern || (
+                <span className="muted">no pattern — names are listed for manual edit</span>
+              )}
+            </code>
+          )}
+
+          {slot.mode !== 'replace' && slot.patternSource === 'default' && filled > 0 && (
+            <p className="pattern-note">
+              This is the starting rule, not something learned from your examples.
+            </p>
+          )}
+
+          {slot.note && <p className="pattern-note">{slot.note}</p>}
         </div>
       </RailSection>
 

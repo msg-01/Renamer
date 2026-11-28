@@ -372,6 +372,62 @@ async function main() {
   check('nested revert failed', nestedRevert.failedCount, 0);
   check('unsubscribe stops the progress stream', await evaluate(cdp, 'window.__progress.length'), 0);
 
+  console.log('\n=== rule inference and per-type rules through IPC ===');
+  const blkom = [
+    {
+      current: '[Blkom.com] Kusuriya no Hitorigoto 3rd Season Ep8 [720p].mp4',
+      desired: 'Kusuriya no Hitorigoto S3 Ep 08.mp4',
+    },
+    {
+      current: '[Blkom.com] Kusuriya no Hitorigoto 3rd Season Ep7 [720p].mp4',
+      desired: 'Kusuriya no Hitorigoto S3 Ep 07.mp4',
+    },
+    {
+      current: '[Blkom.com] Kusuriya no Hitorigoto 3rd Season Ep6 [720p].mp4',
+      desired: 'Kusuriya no Hitorigoto S3 Ep 06.mp4',
+    },
+  ];
+
+  const patternInfer = await evaluate(
+    cdp,
+    `window.renamer.inferRule({ examples: ${JSON.stringify(blkom)}, mode: 'pattern' })`,
+  );
+  check('pattern inference refuses a rewrite', patternInfer.ok, false);
+  check('and says it cannot be expressed', patternInfer.reason, 'cannot-express');
+
+  const replaceInfer = await evaluate(
+    cdp,
+    `window.renamer.inferRule({ examples: ${JSON.stringify(blkom)}, mode: 'replace' })`,
+  );
+  check('replace inference succeeds', replaceInfer.ok, true);
+  check('it returns replace steps', replaceInfer.rule?.kind, 'replace');
+  check('and enough of them', (replaceInfer.rule?.steps?.length ?? 0) >= 3, true);
+
+  const rulesScan = await evaluate(
+    cdp,
+    `window.renamer.scan({ rootPath: ${root}, scope: 'both', rules: { files: ${JSON.stringify(
+      replaceInfer.rule,
+    )} } })`,
+  );
+  check('rules scan error', rulesScan.error ?? null, null);
+  check('the unruled type is reported', rulesScan.ruleGaps, ['folders']);
+  check(
+    'and is not previewed',
+    rulesScan.items.every((item) => item.type === 'file'),
+    true,
+  );
+
+  const brokenRule = await evaluate(
+    cdp,
+    `window.renamer.scan({ rootPath: ${root}, scope: 'files', rules: { files: { kind: 'pattern', pattern: '([' } } })`,
+  );
+  check(
+    'a broken rule comes back as a message, not a rejection',
+    /invalid regular expression/.test(brokenRule.error ?? ''),
+    true,
+  );
+  check('and produces no rows', brokenRule.items.length, 0);
+
   cdp.close();
 
   console.log(`\n${failures === 0 ? 'E2E PASSED' : `${failures} E2E CHECK(S) FAILED`}`);

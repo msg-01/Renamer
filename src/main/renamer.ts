@@ -6,9 +6,16 @@ import type {
   RenameResult,
   SmartRuleRequest,
   ItemScope,
+  ItemType,
   DepthMode,
+  InferResult,
+  ReplaceStep,
+  RuleSpec,
+  RuleType,
+  TypeRules,
 } from '../shared/types';
 import { checkBatch, describeNameProblem } from '../shared/names.ts';
+import { applyReplaceSteps, cleanSteps, firstStepProblem } from '../shared/replace.ts';
 
 /** Folders we never enter or rename. */
 const SKIP_NAMES = new Set(['$RECYCLE.BIN', 'System Volume Information', '_rename_logs']);
@@ -35,6 +42,139 @@ function splitExt(name: string): { stem: string; ext: string } {
 
 function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** Escapes `$` for a regex replacement, where `$1` means a capture. */
+function escapeReplacement(s: string): string {
+  return s.replace(/\$/g, '$$$$');
+}
+
+function commonPrefix(values: readonly string[]): string {
+  if (values.length === 0) return '';
+  let end = values[0].length;
+  for (const value of values) {
+    let i = 0;
+    while (i < end && i < value.length && value[i] === values[0][i]) i++;
+    end = i;
+  }
+  return values[0].slice(0, end);
+}
+
+function commonSuffix(values: readonly string[]): string {
+  if (values.length === 0) return '';
+  let start = values[0].length;
+  for (const value of values) {
+    let i = 0;
+    while (
+      i < start &&
+      i < value.length &&
+      value[value.length - 1 - i] === values[0][values[0].length - 1 - i]
+    ) {
+      i++;
+    }
+    start = i;
+  }
+  return values[0].slice(values[0].length - start);
+}
+
+/** The first alphanumeric run, used to anchor a prefix removal. */
+function firstWord(value: string): string {
+  return /[A-Za-z0-9]+/.exec(value)?.[0] ?? '';
+}
+
+interface CompiledRule {
+  regex: RegExp | null;
+  steps: ReplaceStep[] | null;
+}
+
+/**
+ * Learns steps for the part of the name that changes, given the constant
+ * prefix/suffix already handled.
+ *
+ * Only two shapes are supported, and both are verified against every example
+ * before they are returned:
+ * - the whole middle is identical across examples -> one literal rewrite;
+ * - the middle ends in digits -> a literal rewrite plus one-digit zero padding.
+ *
+ * Anything else returns null. A guessed step that only fits the examples is
+ * worse than no suggestion, because it looks like a general rule.
+ */
+function learnMiddle(work: string[], desired: string[]): ReplaceStep[] | null {
+  if (work.length !== desired.length || work.length === 0) return null;
+
+  // Text both sides keep at the end is context, not something to rewrite.
+  const workSuffix = commonSuffix(work);
+  const desiredSuffix = commonSuffix(desired);
+  let anchor = 0;
+  while (
+    anchor < workSuffix.length &&
+    anchor < desiredSuffix.length &&
+    workSuffix[workSuffix.length - 1 - anchor] === desiredSuffix[desiredSuffix.length - 1 - anchor]
+  ) {
+    anchor++;
+  }
+
+  const shortest = Math.min(
+    ...work.map((value, i) => Math.min(value.length, desired[i].length)),
+  );
+  anchor = Math.min(anchor, Math.max(0, shortest - 1));
+
+  return learnSegment(
+    work.map((value) => value.slice(0, value.length - anchor)),
+    desired.map((value) => value.slice(0, value.length - anchor)),
+  );
+}
+
+function learnSegment(work: string[], desired: string[]): ReplaceStep[] | null {
+  if (work.length !== desired.length || work.length === 0) return null;
+  if (work.every((value, i) => value === desired[i])) return [];
+
+  // 1. The middle is constant across every example.
+  const workFirst = work[0];
+  const desiredFirst = desired[0];
+  if (work.every((value) => value === workFirst) && desired.every((value) => value === desiredFirst)) {
+    if (!workFirst) return null;
+    return [{ find: workFirst, replace: desiredFirst, regex: false }];
+  }
+
+  // 2. A literal followed by digits: Ep8 -> Ep 08, Episode 8 -> Episode 08.
+  const workParts = work.map((value) => /^(.*?)(\d+)$/.exec(value));
+  const desiredParts = desired.map((value) => /^(.*?)(\d+)$/.exec(value));
+  if (workParts.some((part) => !part) || desiredParts.some((part) => !part)) return null;
+
+  const workLiterals = workParts.map((part) => part![1]);
+  const desiredLiterals = desiredParts.map((part) => part![1]);
+  const workNumbers = workParts.map((part) => part![2]);
+  const desiredNumbers = desiredParts.map((part) => part![2]);
+
+  if (!workLiterals.every((value) => value === workLiterals[0])) return null;
+  if (!desiredLiterals.every((value) => value === desiredLiterals[0])) return null;
+
+  const workLiteral = workLiterals[0];
+  const desiredLiteral = desiredLiterals[0];
+  const steps: ReplaceStep[] = [];
+
+  if (workLiteral !== desiredLiteral) {
+    // An insertion at the very start has no literal to anchor on.
+    if (!workLiteral) return null;
+    steps.push({ find: workLiteral, replace: desiredLiteral, regex: false });
+  }
+
+  if (!workNumbers.every((value, i) => value === desiredNumbers[i])) {
+    // Only 1 -> 2 digit zero padding is supported. Two digits are already
+    // correct, and wider padding would need a formatting language.
+    const padded = workNumbers.every((value, i) => desiredNumbers[i] === value.padStart(2, '0'));
+    if (!padded || !desiredLiteral) return null;
+    if (!workNumbers.some((value) => value.length === 1)) return null;
+
+    steps.push({
+      find: `${escapeRegex(desiredLiteral)}(\\d)\\b`,
+      replace: `${escapeReplacement(desiredLiteral)}0$1`,
+      regex: true,
+    });
+  }
+
+  return steps;
 }
 
 async function exists(target: string): Promise<boolean> {
@@ -117,6 +257,8 @@ export class Renamer {
     root: string,
     options: {
       pattern?: string;
+      /** Per-type rules. When present, `pattern` is ignored. */
+      rules?: TypeRules;
       scope: ItemScope;
       depthLevel?: number;
       depthMode?: DepthMode;
@@ -125,7 +267,18 @@ export class Renamer {
     const items: RenameItem[] = [];
     // Each frame carries the level of the entries inside that folder.
     const stack: Array<{ dir: string; level: number }> = [{ dir: root, level: 1 }];
-    const regex = options.pattern ? new RegExp(options.pattern) : null;
+
+    // Compile once, not per item. An invalid rule fails the whole scan with a
+    // clear message instead of turning every row into a mystery.
+    const byType = options.rules !== undefined;
+    const fileRule = byType ? this.compileRule(options.rules?.files, 'File rule') : null;
+    const folderRule = byType ? this.compileRule(options.rules?.folders, 'Folder rule') : null;
+    const singleRule = byType
+      ? null
+      : this.compileRule(
+          options.pattern ? { kind: 'pattern', pattern: options.pattern } : undefined,
+          'Rule',
+        );
 
     // A depth window bounds which levels may be renamed. Traversal is never
     // bounded: files deep inside a folder still need to be found when only a
@@ -167,12 +320,17 @@ export class Renamer {
         if (!inScope || !inDepth(level)) continue;
 
         const type = isDir ? ('directory' as const) : ('file' as const);
+        const rule = byType ? (isDir ? folderRule : fileRule) : singleRule;
 
-        // No pattern: list everything at its current name so the user can type
-        // a new one. These are outliers, not targets: `apply` skips a row whose
-        // new name equals its old one, so marking them ready would promise work
-        // the run will not do.
-        if (!regex) {
+        // Per-type mode: a type with no rule is left alone entirely. Main
+        // reports the gap so the rail can say so; it is never silently gone.
+        if (!rule) {
+          if (byType) continue;
+
+          // Single-rule mode with no pattern: list everything at its current
+          // name so the user can type a new one. These are outliers, not
+          // targets: `apply` skips a row whose new name equals its old one, so
+          // marking them ready would promise work the run will not do.
           items.push({
             oldPath: fullPath,
             oldName: entry.name,
@@ -186,25 +344,35 @@ export class Renamer {
           continue;
         }
 
-        const hit = this.matchName(entry.name, !isDir, regex);
+        let newName: string;
 
-        // Outlier: keep it, mark it, never rename it unattended.
-        if (!hit) {
-          items.push({
-            oldPath: fullPath,
-            oldName: entry.name,
-            depth: level,
-            newName: entry.name,
-            type,
-            status: 'SKIPPED',
-            matched: false,
-            error: 'Does not match the rule',
-          });
-          continue;
+        if (rule.regex) {
+          const hit = this.matchName(entry.name, !isDir, rule.regex);
+
+          // Outlier: keep it, mark it, never rename it unattended.
+          if (!hit) {
+            items.push({
+              oldPath: fullPath,
+              oldName: entry.name,
+              depth: level,
+              newName: entry.name,
+              type,
+              status: 'SKIPPED',
+              matched: false,
+              error: 'Does not match the rule',
+            });
+            continue;
+          }
+
+          const ext = isDir ? '' : path.extname(entry.name);
+          newName = hit.viaStem ? hit.base + ext : hit.base;
+        } else {
+          // Replace steps never touch the extension: a file keeps its type
+          // even when the user rewrites every other character.
+          const ext = isDir ? '' : path.extname(entry.name);
+          const stem = ext ? entry.name.slice(0, -ext.length) : entry.name;
+          newName = applyReplaceSteps(stem, rule.steps ?? []) + ext;
         }
-
-        const ext = isDir ? '' : path.extname(entry.name);
-        const newName = hit.viaStem ? hit.base + ext : hit.base;
 
         // Matched, but the rule produces no change: nothing to do.
         if (!newName || newName === entry.name) {
@@ -237,6 +405,55 @@ export class Renamer {
     }
 
     return items;
+  }
+
+  /**
+   * Turns a RuleSpec into something the scan loop can run.
+   *
+   * Throws on an unusable rule: a broken rule must stop the scan with a clear
+   * message, not turn every row into a mystery.
+   */
+  private static compileRule(spec: RuleSpec | undefined, label: string): CompiledRule | null {
+    if (!spec) return null;
+
+    if (spec.kind === 'pattern') {
+      const pattern = spec.pattern.trim();
+      if (!pattern) return null;
+      try {
+        return { regex: new RegExp(pattern), steps: null };
+      } catch (cause) {
+        const detail = cause instanceof Error ? cause.message : String(cause);
+        throw new Error(`${label}: invalid regular expression — ${detail}`);
+      }
+    }
+
+    const steps = cleanSteps(spec.steps ?? []);
+    if (steps.length === 0) return null;
+
+    const problem = firstStepProblem(steps);
+    if (problem) throw new Error(`${label}, step ${problem.index}: ${problem.message}`);
+
+    return { regex: null, steps };
+  }
+
+  /**
+   * In-scope types that will not be touched because they have no rule.
+   *
+   * Only meaningful in per-type mode. Single-rule mode has no gap: an empty
+   * pattern lists items for manual edit, which is a deliberate behaviour.
+   */
+  static missingRules(scope: ItemScope, rules?: TypeRules): RuleType[] {
+    if (!rules) return [];
+
+    const types: RuleType[] =
+      scope === 'both' ? ['files', 'folders'] : scope === 'files' ? ['files'] : ['folders'];
+
+    return types.filter((type) => {
+      const spec = type === 'files' ? rules.files : rules.folders;
+      if (!spec) return true;
+      if (spec.kind === 'pattern') return spec.pattern.trim() === '';
+      return cleanSteps(spec.steps ?? []).length === 0;
+    });
   }
 
   /**
@@ -364,6 +581,169 @@ export class Renamer {
 
     const suffixPart = best.suffix ? escapeRegex(best.suffix) : '';
     return `^${escapeRegex(best.prefix)}(?<base>.+?)${suffixPart}$`;
+  }
+
+  /**
+   * Works out a rule from examples, and says why when it cannot.
+   *
+   * The distinction matters: "add more examples" is useless advice when the
+   * examples already show a rewrite that a single `base` group cannot express.
+   */
+  static inferRule(examples: SmartRuleRequest[], mode: 'pattern' | 'replace'): InferResult {
+    const valid = (examples ?? []).filter(
+      (example) => example?.current?.trim() && example?.desired?.trim(),
+    );
+
+    if (valid.length === 0) {
+      return { ok: false, reason: 'need-more', message: 'Type at least one example first.' };
+    }
+
+    if (mode === 'replace') {
+      if (valid.length < 2) {
+        return {
+          ok: false,
+          reason: 'need-more',
+          message: 'Add a second example so the app can tell constant text from per-file text.',
+        };
+      }
+
+      const steps = this.suggestReplaceSteps(valid);
+      if (!steps) {
+        return {
+          ok: false,
+          reason: 'cannot-express',
+          message:
+            'These examples do not share one sequence of find → replace steps. Add the steps by hand — the preview shows every name before anything moves.',
+        };
+      }
+
+      return {
+        ok: true,
+        rule: { kind: 'replace', steps },
+        note: 'Generated from your examples. Check the steps and the preview before applying.',
+      };
+    }
+
+    const pattern =
+      valid.length === 1
+        ? this.generateSmartRule(valid[0])
+        : this.generateSmartRuleFromExamples(valid);
+
+    if (pattern) return { ok: true, rule: { kind: 'pattern', pattern } };
+
+    if (valid.some((example) => !this.isAffixOnly(example))) {
+      return {
+        ok: false,
+        reason: 'cannot-express',
+        message:
+          'These examples rewrite text inside the name, not just a prefix or suffix. One keep-a-part pattern cannot express that — switch to Replace and list the changes.',
+      };
+    }
+
+    if (valid.length === 1) {
+      return {
+        ok: false,
+        reason: 'need-more',
+        message:
+          'That example can be explained more than one way. Add a second and third so the app can pin the rule down.',
+      };
+    }
+
+    return {
+      ok: false,
+      reason: 'cannot-express',
+      message:
+        'No single prefix/suffix rule fits all these examples. Use Replace to describe the changes step by step.',
+    };
+  }
+
+  /** True when the desired name is a contiguous piece of the current name. */
+  private static isAffixOnly(example: SmartRuleRequest): boolean {
+    const current = splitExt(example.current.trim()).stem;
+    const desired = splitExt(example.desired.trim()).stem;
+    return !!current && !!desired && current.includes(desired);
+  }
+
+  /**
+   * Best-effort Replace rule from examples.
+   *
+   * Returns null unless the steps reproduce every example exactly. It also
+   * refuses a single example: with one name, constant text and per-file text
+   * are indistinguishable, and a literal step would look like a rule while
+   * matching only that file.
+   */
+  private static suggestReplaceSteps(examples: SmartRuleRequest[]): ReplaceStep[] | null {
+    const pairs = examples
+      .filter((example) => example?.current?.trim() && example?.desired?.trim())
+      .map((example) => ({
+        current: splitExt(example.current.trim()).stem,
+        desired: splitExt(example.desired.trim()).stem,
+      }));
+
+    if (pairs.length < 2) return null;
+    if (pairs.some((pair) => !pair.current || !pair.desired)) return null;
+    if (pairs.every((pair) => pair.current === pair.desired)) return null;
+
+    // A prefix is only safe to remove when what remains starts like the
+    // desired name. This is what stops the shared "…Ep" prefix from being
+    // eaten along with the downloader tag.
+    const anchor = firstWord(pairs[0].desired);
+    if (!anchor) return null;
+    if (!pairs.every((pair) => pair.desired.startsWith(anchor))) return null;
+
+    const shared = commonPrefix(pairs.map((pair) => pair.current));
+    const prefixLengths = Array.from({ length: shared.length }, (_, i) => i + 1)
+      .filter((length) =>
+        pairs.every((pair) => {
+          const rest = pair.current.slice(length);
+          return rest.startsWith(anchor) && !pair.desired.includes(pair.current.slice(0, length));
+        }),
+      )
+      .sort((a, b) => b - a);
+
+    for (const prefixLength of [...prefixLengths, 0]) {
+      const afterPrefix = pairs.map((pair) => pair.current.slice(prefixLength));
+      const sharedEnd = commonSuffix(afterPrefix);
+
+      const suffixLengths = Array.from({ length: sharedEnd.length }, (_, i) => i + 1)
+        .filter((length) =>
+          pairs.every((pair, i) => !pair.desired.includes(afterPrefix[i].slice(-length))),
+        )
+        .sort((a, b) => b - a);
+
+      for (const suffixLength of [...suffixLengths, 0]) {
+        const work = afterPrefix.map((value) => value.slice(0, value.length - suffixLength));
+        const desired = pairs.map((pair) => pair.desired);
+        if (work.some((value, i) => !value || !desired[i])) continue;
+
+        const middle = learnMiddle(work, desired);
+        if (!middle) continue;
+
+        const steps: ReplaceStep[] = [];
+        if (prefixLength > 0) {
+          steps.push({
+            find: `^${escapeRegex(pairs[0].current.slice(0, prefixLength))}`,
+            replace: '',
+            regex: true,
+          });
+        }
+        if (suffixLength > 0) {
+          steps.push({
+            find: `${escapeRegex(afterPrefix[0].slice(-suffixLength))}$`,
+            replace: '',
+            regex: true,
+          });
+        }
+        steps.push(...middle);
+        if (steps.length === 0) continue;
+
+        if (pairs.every((pair) => applyReplaceSteps(pair.current, steps) === pair.desired)) {
+          return steps;
+        }
+      }
+    }
+
+    return null;
   }
 
   /**
