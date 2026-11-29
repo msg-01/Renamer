@@ -11,6 +11,7 @@ import {
 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Renamer, resolveRenamedPath } from './renamer';
+import { createSettingsStore, type SettingsStore } from './settingsStore';
 import { checkBatch } from '../shared/names';
 import { Verifier, type ItemSnapshot } from './verifier';
 import type {
@@ -270,8 +271,16 @@ function createWindow(): void {
   }
 }
 
-function registerIpc(): void {
+function registerIpc(settingsStore: SettingsStore): void {
   ipcMain.handle('app:getVersion', () => app.getVersion());
+
+  ipcMain.handle('settings:load', () => settingsStore.load());
+
+  // The renderer is untrusted: save() sanitizes whatever it receives, so a
+  // malformed payload can at worst reset a field, never corrupt the file.
+  ipcMain.handle('settings:save', (_event, settings: unknown) =>
+    settingsStore.save(settings),
+  );
 
   ipcMain.handle('dialog:pickFolder', async (): Promise<string | null> => {
     const result = await dialog.showOpenDialog({
@@ -497,8 +506,19 @@ function registerIpc(): void {
 
 app.whenReady().then(() => {
   app.setName('Renamer');
-  registerIpc();
+  const settingsStore = createSettingsStore(join(app.getPath('userData'), 'settings.json'));
+  registerIpc(settingsStore);
   createWindow();
+
+  // Let a queued settings write land before the process exits. One guard flag
+  // stops the re-entrant before-quit that app.quit() fires from blocking again.
+  let flushed = false;
+  app.on('before-quit', (event) => {
+    if (flushed) return;
+    event.preventDefault();
+    flushed = true;
+    void settingsStore.flush().finally(() => app.quit());
+  });
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {

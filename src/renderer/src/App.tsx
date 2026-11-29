@@ -13,9 +13,14 @@ import type {
 } from '../../shared/types';
 import { MAX_LEVEL, depthCounts, dominantDepth, withinDepth } from '../../shared/depth';
 import { checkBatch, type BatchProblem } from '../../shared/names';
+import {
+  defaultSettings,
+  withRecentFolder,
+  type AppSettings,
+} from '../../shared/settings';
 import { Bucket } from './components/Bucket';
 import { HistoryPanel } from './components/HistoryPanel';
-import { FolderChipIcon, MarkIcon, SearchIcon } from './components/Icons';
+import { FolderChipIcon, FolderIcon, MarkIcon, SearchIcon } from './components/Icons';
 import { PreviewViews, VIEW_NOTES, type ViewMode } from './components/PreviewViews';
 import { Rail } from './components/Rail';
 import {
@@ -34,9 +39,11 @@ import {
 } from './lib/preview';
 import { count } from './lib/format';
 import {
+  fromSavedRule,
   initialRuleState,
   scanRule,
   slotTypeFor,
+  toSavedRule,
   type RuleSlot,
   type RuleState,
 } from './lib/rules';
@@ -74,8 +81,16 @@ export default function App() {
   const [notice, setNotice] = useState<Notice | null>(null);
   const [runs, setRuns] = useState<RunInfo[]>([]);
   const [runsLoading, setRunsLoading] = useState(false);
+  /** Recent folders for the empty state; mirrors the persisted list. */
+  const [recents, setRecents] = useState<string[]>([]);
   /** Latest edit per row, so a slow target check cannot resurrect an old one. */
   const editTicket = useRef(0);
+  /** The newest scan owns the preview; a slow earlier scan is discarded. */
+  const scanTicket = useRef(0);
+  /** Settings as last known, the single source for every write. */
+  const settingsRef = useRef<AppSettings>(defaultSettings());
+  /** Only the newest save may adopt the normalized result main returns. */
+  const settingsTicket = useRef(0);
   /** The depth currently on screen; a scan resolves against the latest value. */
   const depthRef = useRef(depth);
   const applyDepth = useCallback((next: Depth) => {
@@ -93,6 +108,30 @@ export default function App() {
   const applyRules = useCallback((next: RuleState) => {
     rulesRef.current = next;
     setRules(next);
+  }, []);
+
+  /**
+   * Settings are written through one owner.
+   *
+   * The ref is the source of truth so a scan finishing later cannot save a
+   * stale preset list over a newer one, and only the newest write may adopt
+   * the sanitized document main returns.
+   */
+  const commitSettings = useCallback((next: AppSettings) => {
+    const ticket = ++settingsTicket.current;
+    settingsRef.current = next;
+    setRecents(next.recentFolders);
+
+    void window.renamer
+      .saveSettings(next)
+      .then((stored) => {
+        if (ticket !== settingsTicket.current) return;
+        settingsRef.current = stored;
+        setRecents(stored.recentFolders);
+      })
+      .catch(() => {
+        // A failed settings write must never interrupt a rename.
+      });
   }, []);
 
   useEffect(() => {
@@ -125,7 +164,8 @@ export default function App() {
       activeScope: ItemScope,
       depthState: Depth,
       keepNotice = false,
-    ) => {
+    ): Promise<ScanResult | null> => {
+      const ticket = ++scanTicket.current;
       setBusy('scan');
       // Any in-flight edit check belongs to the preview this scan replaces.
       editTicket.current += 1;
@@ -137,6 +177,10 @@ export default function App() {
           ...scanRule(activeRules, activeScope),
           scope: activeScope,
         });
+
+        // A newer scan started while this one was in flight. Its result is the
+        // one the user asked for last; this one must not paint over it.
+        if (ticket !== scanTicket.current) return result;
 
         // Learn the level only while the level is still the app's guess. A
         // manual or example-derived level is a decision and must survive a
@@ -199,19 +243,39 @@ export default function App() {
 
         if (result.error) {
           setNotice({ kind: 'error', text: result.error });
-        } else if (!keepNotice && result.items.length === 0) {
-          setNotice({ kind: 'warn', text: 'Nothing found in that folder.' });
+        } else {
+          // Only a folder the app actually opened becomes the session and the
+          // newest recent entry.
+          commitSettings({
+            ...withRecentFolder(settingsRef.current, result.rootPath),
+            lastSession: {
+              rootPath: result.rootPath,
+              scope: activeScope,
+              depthLevel: applied.level,
+              depthMode: applied.mode,
+              depthSource: applied.source,
+              rule: toSavedRule(activeRules),
+            },
+          });
+
+          if (!keepNotice && result.items.length === 0) {
+            setNotice({ kind: 'warn', text: 'Nothing found in that folder.' });
+          }
         }
+        return result;
       } catch (cause) {
-        setNotice({
-          kind: 'error',
-          text: cause instanceof Error ? cause.message : String(cause),
-        });
+        if (ticket === scanTicket.current) {
+          setNotice({
+            kind: 'error',
+            text: cause instanceof Error ? cause.message : String(cause),
+          });
+        }
+        return null;
       } finally {
-        setBusy(null);
+        if (ticket === scanTicket.current) setBusy(null);
       }
     },
-    [applyDepth],
+    [applyDepth, commitSettings],
   );
 
   const openFolder = useCallback(
@@ -224,9 +288,21 @@ export default function App() {
       setSelected(new Set());
       setExpanded(new Set());
       applyDepth(fresh);
-      await runScan(picked, rulesRef.current, scope, fresh);
+      const result = await runScan(picked, rulesRef.current, scope, fresh);
+
+      // A folder that no longer exists should stop being offered as recent.
+      if (result?.error?.startsWith('Not a folder')) {
+        setRootPath('');
+        setScan(null);
+        commitSettings({
+          ...settingsRef.current,
+          recentFolders: settingsRef.current.recentFolders.filter(
+            (folder) => folder.toLowerCase() !== picked.toLowerCase(),
+          ),
+        });
+      }
     },
-    [depth.mode, scope, runScan],
+    [depth.mode, scope, runScan, commitSettings],
   );
 
   const pickFolder = async () => {
@@ -248,6 +324,68 @@ export default function App() {
       delete testWindow.__renamerOpenFolder;
     };
   }, [openFolder]);
+
+  /**
+   * Session restore: reopen the last folder with the rules and depth that were
+   * in force. A folder that has since moved or gone offline falls back to the
+   * empty state instead of leaving a broken preview on screen.
+   */
+  const restoredRef = useRef(false);
+  useEffect(() => {
+    // StrictMode mounts effects twice in development; one restore is enough.
+    // The async work below must not be gated on the first mount's cleanup:
+    // StrictMode runs that cleanup immediately while the component stays
+    // mounted, which would discard the loaded settings.
+    if (restoredRef.current) return;
+    restoredRef.current = true;
+
+    void (async () => {
+      const loaded = await window.renamer
+        .loadSettings()
+        .catch(() => defaultSettings());
+
+      settingsRef.current = loaded;
+      setRecents(loaded.recentFolders);
+
+      const session = loaded.lastSession;
+      if (!session) return;
+
+      const restoredRules = fromSavedRule(session.rule);
+      rulesRef.current = restoredRules;
+      setRules(restoredRules);
+      setScope(session.scope);
+
+      const restoredDepth: Depth = {
+        mode: session.depthMode,
+        level: session.depthLevel,
+        source: session.depthSource,
+      };
+      applyDepth(restoredDepth);
+      setRootPath(session.rootPath);
+
+      const result = await runScan(
+        session.rootPath,
+        restoredRules,
+        session.scope,
+        restoredDepth,
+      );
+      if (!result?.error) return;
+
+      setRootPath('');
+      setScan(null);
+      setNotice({
+        kind: 'warn',
+        text: `Last folder is unavailable: ${session.rootPath}`,
+      });
+      commitSettings({
+        ...settingsRef.current,
+        lastSession: null,
+        recentFolders: settingsRef.current.recentFolders.filter(
+          (folder) => folder.toLowerCase() !== session.rootPath.toLowerCase(),
+        ),
+      });
+    })();
+  }, [applyDepth, commitSettings, runScan]);
 
   const rescan = () => {
     if (!rootPath) return;
@@ -829,26 +967,56 @@ export default function App() {
                 <div className="empty-mark" aria-hidden="true">
                   <MarkIcon />
                 </div>
-                <h2>Pick a folder to begin</h2>
+                <h2>{rootPath ? 'Scanning…' : 'Pick a folder to begin'}</h2>
                 <p>
                   Renamer reads the names, shows exactly what it would do, and touches nothing
                   until you press Rename. Every run writes a CSV journal and an undo script into{' '}
                   <code>_rename_logs</code>.
                 </p>
-                <button type="button" className="primary" onClick={() => void pickFolder()}>
-                  Choose folder
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={busy !== null}
+                  onClick={() => void pickFolder()}
+                >
+                  {rootPath ? 'Change folder' : 'Choose folder'}
                 </button>
-                <ol className="empty-steps">
-                  <li>
-                    <b>1</b> Choose folder
-                  </li>
-                  <li>
-                    <b>2</b> Review the preview
-                  </li>
-                  <li>
-                    <b>3</b> Rename
-                  </li>
-                </ol>
+
+                {!rootPath && recents.length > 0 && (
+                  <div className="recents">
+                    <h3>Recent folders</h3>
+                    <ul>
+                      {recents.map((folder) => (
+                        <li key={folder}>
+                          <button
+                            type="button"
+                            className="recent"
+                            title={folder}
+                            disabled={busy !== null}
+                            onClick={() => void openFolder(folder)}
+                          >
+                            <FolderIcon />
+                            <span>{folder}</span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {!rootPath && (
+                  <ol className="empty-steps">
+                    <li>
+                      <b>1</b> Choose folder
+                    </li>
+                    <li>
+                      <b>2</b> Review the preview
+                    </li>
+                    <li>
+                      <b>3</b> Rename
+                    </li>
+                  </ol>
+                )}
               </div>
             ) : (
               <>

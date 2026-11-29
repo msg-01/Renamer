@@ -271,6 +271,24 @@ async function main() {
     throw new Error('The interface never mounted');
   }
 
+  // Session restore may open a folder before the probe starts. Let any restore
+  // settle, then clear settings so "first run" is genuinely empty.
+  await waitFor(
+    cdp,
+    `Boolean(document.querySelector('.empty h2'))
+      || document.querySelectorAll('.trow').length > 0`,
+    160,
+  );
+  await evaluate(
+    cdp,
+    `window.renamer.saveSettings({
+      version: 1,
+      lastSession: null,
+      recentFolders: [],
+      presets: []
+    }).then(() => true)`,
+  );
+
   // Start from a known page, not from whatever an earlier run left behind.
   // A content check alone is not enough: the previous document may already
   // show the empty state, so wait for the navigation itself to land.
@@ -1044,6 +1062,77 @@ async function main() {
     await evaluate(
       cdp,
       `document.querySelector('.pattern-note')?.textContent?.includes('Generated from your examples') ?? false`,
+    ),
+    true,
+  );
+
+  console.log('\n=== recent folders, and session restore ===');
+
+  // A fresh empty state that still knows where the library is.
+  await evaluate(
+    cdp,
+    `window.renamer.saveSettings({
+      version: 1,
+      lastSession: null,
+      recentFolders: [${JSON.stringify(SANDBOX)}],
+      presets: []
+    }).then(() => true)`,
+  );
+  const beforeRecents = await evaluate(cdp, `performance.timeOrigin`);
+  await cdp.send('Page.reload', { ignoreCache: false });
+  check(
+    'the empty state comes back',
+    await waitFor(
+      cdp,
+      `performance.timeOrigin !== ${JSON.stringify(beforeRecents)}
+        && document.querySelector('.empty h2')?.textContent === 'Pick a folder to begin'`,
+      160,
+    ),
+    true,
+  );
+  check(
+    'the last folder is offered as a recent',
+    await evaluate(cdp, `document.querySelector('.recents .recent span')?.textContent ?? null`),
+    SANDBOX,
+  );
+
+  await evaluate(cdp, `document.querySelector('.recents .recent')?.click()`);
+  check(
+    'one click reopens it',
+    await waitFor(cdp, `document.querySelector('.head p b')?.textContent === '3'`, 200),
+    true,
+  );
+
+  // loadSettings shares the save queue, so this both proves the session was
+  // stored and waits for the write to land before reloading.
+  check(
+    'opening a folder is remembered',
+    await evaluate(
+      cdp,
+      `window.renamer.loadSettings().then((s) => s.lastSession?.rootPath ?? null)`,
+    ),
+    SANDBOX,
+  );
+
+  // Reload without opening anything: the session itself must restore.
+  const beforeRestore = await evaluate(cdp, `performance.timeOrigin`);
+  await cdp.send('Page.reload', { ignoreCache: false });
+  check(
+    'a reload restores the last folder and its preview',
+    await waitFor(
+      cdp,
+      `performance.timeOrigin !== ${JSON.stringify(beforeRestore)}
+        && document.querySelectorAll('.trow').length > 0
+        && document.querySelector('.head p b')?.textContent === '3'`,
+      240,
+    ),
+    true,
+  );
+  check(
+    'the restored session shows its path',
+    await evaluate(
+      cdp,
+      `document.querySelector('.head p')?.textContent?.includes(${JSON.stringify(SANDBOX)}) ?? false`,
     ),
     true,
   );

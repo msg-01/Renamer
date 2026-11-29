@@ -428,6 +428,82 @@ async function main() {
   );
   check('and produces no rows', brokenRule.items.length, 0);
 
+  console.log('\n=== settings through IPC ===');
+
+  const emptyDoc = { version: 1, lastSession: null, recentFolders: [], presets: [] };
+  const cleared = await evaluate(
+    cdp,
+    `window.renamer.saveSettings(${JSON.stringify(emptyDoc)})`,
+  );
+  check('save returns a document', cleared.version, 1);
+  check('and an empty recent list', cleared.recentFolders, []);
+
+  const storedDoc = {
+    version: 1,
+    lastSession: {
+      rootPath: SANDBOX,
+      scope: 'both',
+      depthLevel: 2,
+      depthMode: 'only',
+      depthSource: 'manual',
+      rule: {
+        files: {
+          mode: 'regex',
+          pattern: '^(?<base>.+)_[0-9a-f]{6}$',
+          patternSource: 'typed',
+          examples: [{ current: '', desired: '' }],
+          steps: [],
+          stepsSource: 'typed',
+        },
+        folders: {
+          mode: 'smart',
+          pattern: '^(?<base>.+)_[0-9a-f]{6}$',
+          patternSource: 'default',
+          examples: [{ current: '', desired: '' }],
+          steps: [],
+          stepsSource: 'typed',
+        },
+        sameRule: true,
+        active: 'files',
+      },
+    },
+    recentFolders: [SANDBOX, 'C:\\A', 'c:\\a'],
+    presets: [
+      { id: 'p1', name: 'Hash trim', createdAt: '2026-01-01', scope: 'both', rule: {} },
+    ],
+  };
+
+  const stored = await evaluate(
+    cdp,
+    `window.renamer.saveSettings(${JSON.stringify(storedDoc)})`,
+  );
+  check('duplicate recents collapse through the bridge', stored.recentFolders, [
+    SANDBOX,
+    'C:\\A',
+  ]);
+  check('a preset survives', stored.presets[0]?.name, 'Hash trim');
+
+  const loaded = await evaluate(cdp, `window.renamer.loadSettings()`);
+  check('settings round-trip through the file', loaded.lastSession?.rootPath, SANDBOX);
+  check(
+    'the depth decision survives',
+    [loaded.lastSession?.depthLevel, loaded.lastSession?.depthSource],
+    [2, 'manual'],
+  );
+
+  const sanitized = await evaluate(
+    cdp,
+    `window.renamer.saveSettings({ version: 1, presets: 'nope', recentFolders: [1, ''], lastSession: { rootPath: '' } })`,
+  );
+  check(
+    'junk is sanitized, not stored',
+    [sanitized.recentFolders, sanitized.presets, sanitized.lastSession],
+    [[], [], null],
+  );
+
+  // Leave the app on a clean first run for the next test.
+  await evaluate(cdp, `window.renamer.saveSettings(${JSON.stringify(emptyDoc)})`);
+
   cdp.close();
 
   console.log(`\n${failures === 0 ? 'E2E PASSED' : `${failures} E2E CHECK(S) FAILED`}`);

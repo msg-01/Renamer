@@ -7,7 +7,8 @@ import type {
   SmartRuleRequest,
   TypeRules,
 } from '../../../shared/types';
-import { cleanSteps } from '../../../shared/replace';
+import type { SavedRule, SavedSlot } from '../../../shared/settings';
+import { cleanSteps } from '../../../shared/replace.ts';
 
 /** The starting rule: the downloader's hash suffix. */
 export const DEFAULT_RULE = '^(?<base>.+)_[0-9a-f]{6}$';
@@ -117,4 +118,51 @@ export function scanRule(
 export function slotTypeFor(scope: ItemScope, state: RuleState): RuleType {
   if (scope === 'both') return state.active;
   return scope === 'files' ? 'files' : 'folders';
+}
+
+/**
+ * The persisted shape of a rule.
+ *
+ * Editor-only state (`inferProblem`, `note`) is deliberately dropped: it
+ * describes the last interaction, not the rule, and restoring it would show a
+ * stale warning next to a rule that is now fine.
+ */
+export function toSavedRule(state: RuleState): SavedRule {
+  const slot = (source: RuleSlot): SavedSlot => ({
+    mode: source.mode,
+    pattern: source.pattern,
+    patternSource: source.patternSource,
+    examples: source.examples,
+    steps: source.steps,
+    stepsSource: source.stepsSource,
+  });
+
+  return {
+    files: slot(state.files),
+    folders: slot(state.folders),
+    sameRule: state.sameRule,
+    active: state.active,
+  };
+}
+
+/** Rebuilds editor state from a saved rule, always with a usable example row. */
+export function fromSavedRule(saved: SavedRule): RuleState {
+  const slot = (source: SavedSlot): RuleSlot => ({
+    mode: source.mode,
+    pattern: source.pattern,
+    patternSource: source.patternSource,
+    examples:
+      source.examples.length > 0 ? source.examples : [{ current: '', desired: '' }],
+    steps: source.steps,
+    stepsSource: source.stepsSource,
+    inferProblem: null,
+    note: null,
+  });
+
+  return {
+    files: slot(saved.files),
+    folders: slot(saved.folders),
+    sameRule: saved.sameRule,
+    active: saved.active,
+  };
 }

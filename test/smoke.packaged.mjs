@@ -110,6 +110,35 @@ if (!(await waitFor(cdp, `Boolean(document.querySelector('.rail'))`))) {
   throw new Error('The packaged interface never mounted');
 }
 
+// Session restore could reopen the last folder from a previous run. Clear it
+// and reload, so "first run" really is a first run.
+await waitFor(
+  cdp,
+  `Boolean(document.querySelector('.empty h2'))
+    || document.querySelectorAll('.trow').length > 0`,
+);
+await evaluate(
+  cdp,
+  `window.renamer.saveSettings({
+    version: 1,
+    lastSession: null,
+    recentFolders: [],
+    presets: []
+  }).then(() => true)`,
+);
+const bootTime = await evaluate(cdp, `performance.timeOrigin`);
+await cdp.send('Page.reload', { ignoreCache: false });
+if (
+  !(await waitFor(
+    cdp,
+    `performance.timeOrigin !== ${JSON.stringify(bootTime)}
+      && document.readyState === 'complete'
+      && Boolean(document.querySelector('.rail'))`,
+  ))
+) {
+  throw new Error('The packaged interface never mounted after reload');
+}
+
 console.log('=== production bundle ===');
 check(
   'the dev-only test hook is absent',

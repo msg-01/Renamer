@@ -9,6 +9,7 @@ import type {
   SmartRuleRequest,
   TargetCheckRequest,
 } from '../shared/types';
+import type { AppSettings } from '../shared/settings';
 
 /**
  * The only API the renderer can see. Nothing from Node or Electron leaks
@@ -36,6 +37,8 @@ const api: RenamerApi = {
   readRun: (request: RevertRequest) => ipcRenderer.invoke('fs:readRun', request),
   revert: (request: RevertRequest) => ipcRenderer.invoke('fs:revert', request),
   revealPath: (targetPath: string) => ipcRenderer.invoke('shell:reveal', targetPath),
+  loadSettings: () => ipcRenderer.invoke('settings:load'),
+  saveSettings: (settings: AppSettings) => ipcRenderer.invoke('settings:save', settings),
 };
 
 contextBridge.exposeInMainWorld('renamer', api);

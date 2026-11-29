@@ -1,3 +1,5 @@
+import type { AppSettings } from './settings';
+
 export type RenameStatus = 'PENDING' | 'OK' | 'SKIPPED' | 'FAILED';
 export type ItemType = 'file' | 'directory';
 
@@ -246,4 +248,15 @@ export interface RenamerApi {
   readRun(request: RevertRequest): Promise<RenameItem[]>;
   revert(request: RevertRequest): Promise<RenameResult>;
   revealPath(targetPath: string): Promise<void>;
+  /**
+   * Reads the persisted settings. Never rejects: a missing or corrupt file
+   * yields defaults, and an unreadable document is kept beside the settings
+   * file for inspection rather than being overwritten.
+   */
+  loadSettings(): Promise<AppSettings>;
+  /**
+   * Sanitizes and writes settings atomically. Resolves with exactly what was
+   * stored, so the renderer can adopt the normalized shape.
+   */
+  saveSettings(settings: AppSettings): Promise<AppSettings>;
 }

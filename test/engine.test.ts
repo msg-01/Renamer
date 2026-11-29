@@ -3,6 +3,17 @@ import path from 'path';
 import os from 'os';
 import assert from 'assert';
 import { Renamer } from '../src/main/renamer.ts';
+import { createSettingsStore } from '../src/main/settingsStore.ts';
+import {
+  defaultSettings,
+  sanitizeSettings,
+  withRecentFolder,
+} from '../src/shared/settings.ts';
+import {
+  fromSavedRule,
+  initialRuleState,
+  toSavedRule,
+} from '../src/renderer/src/lib/rules.ts';
 import { describeNameProblem } from '../src/shared/names.ts';
 import { applyReplaceSteps } from '../src/shared/replace.ts';
 import { dominantDepth, withinDepth } from '../src/shared/depth.ts';
@@ -790,6 +801,188 @@ async function main() {
     afterApply.includes('Kusuriya no Hitorigoto S3 Ep 10.mp4'),
     true,
   );
+
+  console.log('\n=== 14. Settings contract ===');
+
+  check('garbage is not settings', sanitizeSettings('nope'), defaultSettings());
+  check('an unknown version resets', sanitizeSettings({ version: 99 }), defaultSettings());
+
+  const storedDoc = {
+    version: 1,
+    lastSession: {
+      rootPath: 'C:\\Library',
+      scope: 'both',
+      depthLevel: 2,
+      depthMode: 'only',
+      rule: {
+        files: {
+          mode: 'regex',
+          pattern: HASH_RULE,
+          patternSource: 'typed',
+          examples: [{ current: 'a_abc123', desired: 'a' }],
+          steps: [],
+          stepsSource: 'typed',
+        },
+        folders: {
+          mode: 'smart',
+          pattern: HASH_RULE,
+          patternSource: 'inferred',
+          examples: [{ current: '', desired: '' }],
+          steps: [],
+          stepsSource: 'typed',
+        },
+        sameRule: false,
+        active: 'folders',
+      },
+    },
+    recentFolders: ['C:\\A', 'c:\\a', 'C:\\B'],
+    presets: [
+      {
+        id: 'p1',
+        name: 'Hash trim',
+        createdAt: '2026-01-01',
+        scope: 'folders',
+        rule: { files: {}, folders: {}, sameRule: true, active: 'files' },
+      },
+      { id: 'p1', name: 'Duplicate id', createdAt: '', scope: 'both', rule: {} },
+      { id: '', name: 'No id', createdAt: '', scope: 'both', rule: {} },
+      { id: 'p2', name: '   ', createdAt: '', scope: 'both', rule: {} },
+    ],
+  };
+
+  const cleanSettings = sanitizeSettings(storedDoc);
+  check('a valid document survives', cleanSettings.lastSession?.rootPath, 'C:\\Library');
+  check('duplicate recents collapse, case-insensitively', cleanSettings.recentFolders, [
+    'C:\\A',
+    'C:\\B',
+  ]);
+  check('presets drop missing ids and blank names', cleanSettings.presets.map((p) => p.id), ['p1']);
+  check('a half-filled preset still yields a usable rule', cleanSettings.presets[0].rule.files.mode, 'smart');
+  check(
+    'a saved session keeps how its depth was chosen',
+    sanitizeSettings({
+      ...storedDoc,
+      lastSession: { ...storedDoc.lastSession, depthSource: 'scan' },
+    }).lastSession?.depthSource,
+    'scan',
+  );
+  check(
+    'an unknown depth source falls back to manual',
+    sanitizeSettings({
+      ...storedDoc,
+      lastSession: { ...storedDoc.lastSession, depthSource: 'psychic' },
+    }).lastSession?.depthSource,
+    'manual',
+  );
+
+  const junkSession = sanitizeSettings({
+    version: 1,
+    lastSession: { rootPath: '', scope: 'everything', depthLevel: 999, depthMode: 'sideways' },
+    recentFolders: 'not-an-array',
+    presets: {},
+  });
+  check('an empty root path drops the session', junkSession.lastSession, null);
+  check('unknown shapes become empty lists', [junkSession.recentFolders, junkSession.presets], [[], []]);
+
+  check(
+    'a recent folder moves to the front without duplicating',
+    withRecentFolder(cleanSettings, 'c:\\b').recentFolders,
+    ['c:\\b', 'C:\\A'],
+  );
+  check(
+    'recents are capped',
+    sanitizeSettings({
+      version: 1,
+      recentFolders: Array.from({ length: 12 }, (_, i) => `C:\\F${i}`),
+      presets: [],
+      lastSession: null,
+    }).recentFolders.length,
+    10,
+  );
+
+  console.log('\n=== 15. Settings store ===');
+
+  const settingsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'renamer-settings-'));
+  const settingsFile = path.join(settingsDir, 'settings.json');
+  const store = createSettingsStore(settingsFile);
+
+  check('a missing file loads defaults', await store.load(), defaultSettings());
+
+  const saved = await store.save(storedDoc);
+  check('save returns the sanitized document', saved.recentFolders, ['C:\\A', 'C:\\B']);
+  check(
+    'save creates a readable file',
+    JSON.parse(await fs.readFile(settingsFile, 'utf8')).version,
+    1,
+  );
+
+  const reopened = createSettingsStore(settingsFile);
+  check('a fresh store reads what was written', (await reopened.load()).lastSession?.depthLevel, 2);
+
+  const junkSaved = await store.save({
+    version: 1,
+    presets: 'x',
+    recentFolders: [42, '', 'C:\\Ok'],
+  });
+  check('save sanitizes whatever it is handed', junkSaved.recentFolders, ['C:\\Ok']);
+
+  const corruptDir = await fs.mkdtemp(path.join(os.tmpdir(), 'renamer-corrupt-'));
+  const corruptFile = path.join(corruptDir, 'settings.json');
+  await fs.writeFile(corruptFile, '{ not json');
+  check(
+    'a corrupt file falls back to defaults',
+    await createSettingsStore(corruptFile).load(),
+    defaultSettings(),
+  );
+  const backups = (await fs.readdir(corruptDir)).filter((name) => name.includes('.corrupt-'));
+  check('the unreadable file is kept for inspection', backups.length, 1);
+  check('and the settings name is free again', backups[0].startsWith('settings.json.corrupt-'), true);
+
+  const orderDir = await fs.mkdtemp(path.join(os.tmpdir(), 'renamer-order-'));
+  const orderFile = path.join(orderDir, 'settings.json');
+  const orderStore = createSettingsStore(orderFile);
+  const ordered = [
+    orderStore.save({ version: 1, recentFolders: ['C:\\one'], presets: [], lastSession: null }),
+    orderStore.save({ version: 1, recentFolders: ['C:\\two'], presets: [], lastSession: null }),
+    orderStore.save({ version: 1, recentFolders: ['C:\\three'], presets: [], lastSession: null }),
+  ];
+  await Promise.all(ordered);
+  check(
+    'queued writes land in call order',
+    (await createSettingsStore(orderFile).load()).recentFolders,
+    ['C:\\three'],
+  );
+  check(
+    'no temp file survives a save',
+    (await fs.readdir(orderDir)).filter((name) => name.endsWith('.tmp')),
+    [],
+  );
+
+  console.log('\n=== 16. Rule persistence ===');
+
+  const editorState = initialRuleState();
+  editorState.files.mode = 'replace';
+  editorState.files.steps = [{ find: 'Ep8', replace: 'Ep 08', regex: false }];
+  editorState.files.stepsSource = 'typed';
+  editorState.files.inferProblem = { kind: 'need-more', message: 'stale warning' };
+  editorState.sameRule = false;
+  editorState.active = 'folders';
+
+  const roundTrip = fromSavedRule(toSavedRule(editorState));
+  check('the rule mode survives a round trip', roundTrip.files.mode, 'replace');
+  check('replace steps survive', roundTrip.files.steps, editorState.files.steps);
+  check('a stale inference problem does not', roundTrip.files.inferProblem, null);
+  check(
+    'separate slots and the active type survive',
+    [roundTrip.sameRule, roundTrip.active],
+    [false, 'folders'],
+  );
+
+  const noExamples = fromSavedRule({
+    ...toSavedRule(initialRuleState()),
+    files: { ...toSavedRule(initialRuleState()).files, examples: [] },
+  });
+  check('a restored slot always has an example row', noExamples.files.examples.length, 1);
 
   console.log(`\n${failures === 0 ? 'ALL TESTS PASSED' : `${failures} TEST(S) FAILED`}`);
   process.exit(failures === 0 ? 0 : 1);

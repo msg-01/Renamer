@@ -1830,6 +1830,75 @@ tbody tr:hover .arrow-cell {
   color: var(--ink-2);
 }
 
+/* Recent folders on the empty state: one click back into a library. */
+.recents {
+  width: min(440px, 100%);
+  margin-top: 10px;
+  text-align: left;
+}
+.recents h3 {
+  margin: 0 0 6px;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+  text-align: center;
+}
+.recents ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.recents .recent {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 0.12s,
+    background 0.12s,
+    color 0.12s;
+}
+.recents .recent:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: var(--sunk);
+  color: var(--ink);
+}
+.recents .recent:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.recents .recent svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  color: var(--muted);
+}
+.recents .recent span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  /* Show the folder name, not the shared prefix, when the path is long. */
+  direction: rtl;
+  text-align: left;
+}
+
 /* ---------------- history ---------------- */
 
 .history-sheet {
