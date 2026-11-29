@@ -1,0 +1,3 @@
+# The app is TypeScript. The renderer's index.html is a 0.4 KB shell, not a
+# web project, so it must not dominate the repository language bar.
+src/renderer/index.html linguist-detectable=false
