@@ -1066,17 +1066,104 @@ async function main() {
     true,
   );
 
-  console.log('\n=== recent folders, and session restore ===');
+  console.log('\n=== presets save, apply, and survive a reload ===');
 
-  // A fresh empty state that still knows where the library is.
+  const setPresetName = (value) => `(() => {
+    const input = document.querySelector('input[aria-label="Preset name"]');
+    if (!input) return false;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    setter.call(input, ${JSON.stringify(value)});
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  })()`;
+
+  // A clean, explainable state to capture: folders, hash rule.
   await evaluate(
     cdp,
-    `window.renamer.saveSettings({
+    `[...document.querySelectorAll('.seg button')].find((b) => b.textContent.trim() === 'Folders')?.click()`,
+  );
+  await sleep(300);
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.modes button')].find((b) => b.textContent.trim() === 'Regex')?.click()`,
+  );
+  await sleep(200);
+  await evaluate(cdp, setRule('^(?<base>.+)_[0-9a-f]{6}$'));
+  await sleep(200);
+
+  check(
+    'the preset field is available',
+    await evaluate(cdp, `Boolean(document.querySelector('input[aria-label="Preset name"]'))`),
+    true,
+  );
+  check('a preset can be named', await evaluate(cdp, setPresetName('Chapter folders')), true);
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.preset-save button')].find((b) => b.textContent.trim() === 'Save')?.click()`,
+  );
+  await sleep(300);
+  check(
+    'the preset is listed',
+    await evaluate(
+      cdp,
+      `document.querySelector('.preset-list .preset-apply b')?.textContent ?? null`,
+    ),
+    'Chapter folders',
+  );
+  check(
+    'the summary says what it restores',
+    await evaluate(
+      cdp,
+      `document.querySelector('.preset-list .preset-apply small')?.textContent ?? ''`,
+    ),
+    'Folders · regex',
+  );
+
+  // Move away from the saved state, then come back through the preset.
+  await evaluate(cdp, setRule('^(?<base>.+)$'));
+  await sleep(200);
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.seg button')].find((b) => b.textContent.trim() === 'Both')?.click()`,
+  );
+  await sleep(300);
+  check(
+    'the state has moved on',
+    await evaluate(
+      cdp,
+      `[...document.querySelectorAll('.seg button')].find((b) => b.textContent.trim() === 'Both')?.getAttribute('aria-checked')`,
+    ),
+    'true',
+  );
+
+  await evaluate(cdp, `document.querySelector('.preset-list .preset-apply')?.click()`);
+  await sleep(400);
+  check(
+    'applying the preset restores the scope',
+    await evaluate(
+      cdp,
+      `[...document.querySelectorAll('.seg button')].find((b) => b.textContent.trim() === 'Folders')?.getAttribute('aria-checked')`,
+    ),
+    'true',
+  );
+  check(
+    'and the rule',
+    await evaluate(cdp, `document.querySelector('input[aria-label="Regular expression"]')?.value`),
+    '^(?<base>.+)_[0-9a-f]{6}$',
+  );
+
+  console.log('\n=== recent folders, and session restore ===');
+
+  // A fresh empty state that still knows where the library is. Presets are
+  // preserved so the reload below can prove they persist.
+  await evaluate(
+    cdp,
+    `window.renamer.loadSettings().then((s) => window.renamer.saveSettings({
       version: 1,
       lastSession: null,
       recentFolders: [${JSON.stringify(SANDBOX)}],
-      presets: []
-    }).then(() => true)`,
+      presets: s.presets
+    }).then(() => true))`,
   );
   const beforeRecents = await evaluate(cdp, `performance.timeOrigin`);
   await cdp.send('Page.reload', { ignoreCache: false });
@@ -1135,6 +1222,28 @@ async function main() {
       `document.querySelector('.head p')?.textContent?.includes(${JSON.stringify(SANDBOX)}) ?? false`,
     ),
     true,
+  );
+
+  console.log('\n=== presets persist, and can be deleted ===');
+  check(
+    'the preset survived the reload',
+    await evaluate(
+      cdp,
+      `document.querySelector('.preset-list .preset-apply b')?.textContent ?? null`,
+    ),
+    'Chapter folders',
+  );
+  await evaluate(cdp, `document.querySelector('.preset-list .chip')?.click()`);
+  await sleep(300);
+  check(
+    'deleting removes it from the list',
+    await evaluate(cdp, `document.querySelectorAll('.preset-list li').length`),
+    0,
+  );
+  check(
+    'and from the stored settings',
+    await evaluate(cdp, `window.renamer.loadSettings().then((s) => s.presets.length)`),
+    0,
   );
 
   const errors = cdp.events.filter(

@@ -17,6 +17,7 @@ import {
   defaultSettings,
   withRecentFolder,
   type AppSettings,
+  type Preset,
 } from '../../shared/settings';
 import { Bucket } from './components/Bucket';
 import { HistoryPanel } from './components/HistoryPanel';
@@ -83,6 +84,8 @@ export default function App() {
   const [runsLoading, setRunsLoading] = useState(false);
   /** Recent folders for the empty state; mirrors the persisted list. */
   const [recents, setRecents] = useState<string[]>([]);
+  /** Saved rule presets; mirrors the persisted list. */
+  const [presets, setPresets] = useState<Preset[]>([]);
   /** Latest edit per row, so a slow target check cannot resurrect an old one. */
   const editTicket = useRef(0);
   /** The newest scan owns the preview; a slow earlier scan is discarded. */
@@ -121,6 +124,7 @@ export default function App() {
     const ticket = ++settingsTicket.current;
     settingsRef.current = next;
     setRecents(next.recentFolders);
+    setPresets(next.presets);
 
     void window.renamer
       .saveSettings(next)
@@ -128,6 +132,7 @@ export default function App() {
         if (ticket !== settingsTicket.current) return;
         settingsRef.current = stored;
         setRecents(stored.recentFolders);
+        setPresets(stored.presets);
       })
       .catch(() => {
         // A failed settings write must never interrupt a rename.
@@ -346,6 +351,7 @@ export default function App() {
 
       settingsRef.current = loaded;
       setRecents(loaded.recentFolders);
+      setPresets(loaded.presets);
 
       const session = loaded.lastSession;
       if (!session) return;
@@ -386,6 +392,68 @@ export default function App() {
       });
     })();
   }, [applyDepth, commitSettings, runScan]);
+
+  /**
+   * Presets capture what is reusable about a setup: the rule and the scope.
+   * Depth is deliberately not captured — it describes the folder being scanned,
+   * not the convention.
+   */
+  const savePreset = useCallback(
+    (name: string) => {
+      const trimmed = name.trim();
+      if (!trimmed) return;
+
+      const existing = settingsRef.current.presets.find(
+        (preset) => preset.name.toLowerCase() === trimmed.toLowerCase(),
+      );
+      const preset: Preset = {
+        id:
+          existing?.id ??
+          `preset-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+        name: trimmed,
+        createdAt: new Date().toISOString(),
+        scope,
+        rule: toSavedRule(rulesRef.current),
+      };
+
+      commitSettings({
+        ...settingsRef.current,
+        presets: [
+          preset,
+          ...settingsRef.current.presets.filter((entry) => entry.id !== preset.id),
+        ],
+      });
+    },
+    [commitSettings, scope],
+  );
+
+  const applyPreset = useCallback(
+    (id: string) => {
+      const preset = settingsRef.current.presets.find((entry) => entry.id === id);
+      if (!preset) return;
+
+      const nextRules = fromSavedRule(preset.rule);
+      rulesRef.current = nextRules;
+      setRules(nextRules);
+      setScope(preset.scope);
+      setNotice(null);
+
+      if (rootPath) {
+        void runScan(rootPath, nextRules, preset.scope, depthRef.current);
+      }
+    },
+    [rootPath, runScan],
+  );
+
+  const deletePreset = useCallback(
+    (id: string) => {
+      commitSettings({
+        ...settingsRef.current,
+        presets: settingsRef.current.presets.filter((entry) => entry.id !== id),
+      });
+    },
+    [commitSettings],
+  );
 
   const rescan = () => {
     if (!rootPath) return;
@@ -861,6 +929,10 @@ export default function App() {
           onActiveType={changeActiveType}
           onInfer={() => void inferRule()}
           ruleGaps={scan?.ruleGaps ?? []}
+          presets={presets}
+          onSavePreset={savePreset}
+          onApplyPreset={applyPreset}
+          onDeletePreset={deletePreset}
           depthMode={depth.mode}
           depthLevel={depth.level}
           depthSource={depth.source}

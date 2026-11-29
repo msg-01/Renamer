@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import type {
   DepthMode,
   DepthSource,
@@ -8,6 +8,7 @@ import type {
   SmartRuleRequest,
   VerificationLevel,
 } from '../../../shared/types';
+import type { Preset } from '../../../shared/settings';
 import { MAX_LEVEL } from '../../../shared/depth';
 import { cleanSteps, describeStep, firstStepProblem } from '../../../shared/replace';
 import {
@@ -69,6 +70,31 @@ function Segmented<T extends string>({
 
 const TYPE_LABEL: Record<RuleType, string> = { files: 'Files', folders: 'Folders' };
 
+/** One line that says what a preset would restore. */
+function presetDetail(preset: Preset): string {
+  const scope =
+    preset.scope === 'both'
+      ? 'Files + folders'
+      : preset.scope === 'files'
+        ? 'Files'
+        : 'Folders';
+  const rule = preset.rule;
+  const slot =
+    preset.scope === 'both'
+      ? rule[rule.active]
+      : rule[preset.scope === 'files' ? 'files' : 'folders'];
+  const steps = cleanSteps(slot.steps).length;
+  const how =
+    slot.mode === 'replace'
+      ? `${steps} step${steps === 1 ? '' : 's'}`
+      : slot.patternSource === 'inferred'
+        ? 'learned rule'
+        : slot.patternSource === 'default'
+          ? 'default rule'
+          : 'regex';
+  return `${scope} · ${how}`;
+}
+
 export function Rail({
   scope,
   onScope,
@@ -78,6 +104,10 @@ export function Rail({
   onActiveType,
   onInfer,
   ruleGaps,
+  presets,
+  onSavePreset,
+  onApplyPreset,
+  onDeletePreset,
   depthMode,
   depthLevel,
   depthSource,
@@ -98,6 +128,10 @@ export function Rail({
   onActiveType: (next: RuleType) => void;
   onInfer: () => void;
   ruleGaps: RuleType[];
+  presets: Preset[];
+  onSavePreset: (name: string) => void;
+  onApplyPreset: (id: string) => void;
+  onDeletePreset: (id: string) => void;
   depthMode: DepthMode;
   depthLevel: number;
   depthSource: DepthSource;
@@ -112,6 +146,7 @@ export function Rail({
 }) {
   const slotType = slotTypeFor(scope, rule);
   const slot = rule[slotType];
+  const [presetName, setPresetName] = useState('');
 
   const setExample = (index: number, patch: Partial<SmartRuleRequest>) => {
     onSlot({
@@ -503,6 +538,67 @@ export function Rail({
 
           {slot.note && <p className="pattern-note">{slot.note}</p>}
         </div>
+      </RailSection>
+
+      <RailSection title="Presets" hint="Save the current rule and scope, then reuse them.">
+        <div className="preset-save">
+          <input
+            className="field"
+            value={presetName}
+            disabled={busy}
+            spellCheck={false}
+            aria-label="Preset name"
+            placeholder="Name this rule"
+            onChange={(event) => setPresetName(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && presetName.trim() && !busy) {
+                onSavePreset(presetName);
+                setPresetName('');
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="quiet"
+            disabled={busy || !presetName.trim()}
+            onClick={() => {
+              onSavePreset(presetName);
+              setPresetName('');
+            }}
+          >
+            Save
+          </button>
+        </div>
+
+        {presets.length === 0 ? (
+          <p className="depth-note">No presets yet — name the current rule to keep it.</p>
+        ) : (
+          <ul className="preset-list">
+            {presets.map((preset) => (
+              <li key={preset.id}>
+                <button
+                  type="button"
+                  className="preset-apply"
+                  title={`Apply "${preset.name}"`}
+                  disabled={busy}
+                  onClick={() => onApplyPreset(preset.id)}
+                >
+                  <b>{preset.name}</b>
+                  <small>{presetDetail(preset)}</small>
+                </button>
+                <button
+                  type="button"
+                  className="chip"
+                  aria-label={`Delete preset ${preset.name}`}
+                  disabled={busy}
+                  onClick={() => onDeletePreset(preset.id)}
+                >
+                  Delete
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
       </RailSection>
 
       <RailSection title="Depth" hint={depthHint}>
