@@ -13,7 +13,7 @@ Renamer works out the rule, shows every rename it intends to make, and only
 touches a file when you press the button. Every run writes a journal and a
 `.ps1` undo script, so "undo" is a file operation, not a promise.
 
-![Tree view of the interface](design/shots/app-tree-paper.png)
+![Tree view of the interface](docs/screenshot.png)
 
 ## Why another renamer
 

@@ -26,12 +26,16 @@ Thumbs.db
 # TypeScript
 *.tsbuildinfo
 
-# Design canvas bundle (the extracted files are committed instead)
+# Design canvas bundle (kept locally only)
 *Master Design Canvas/*.zip
 
 # Personal rename journals — real paths and titles, never published
 _rename_logs/
 
-# Generated design artefacts (the sources and the chosen renders are committed)
-design/compare-inline.html
-design/shots/diag-*.png
+# Local-only workspace: internal docs, design sources, generated shots.
+# Nothing in here is shipped to GitHub.
+_local/
+design/
+
+# Local developer workflow scripts
+gate.cmd

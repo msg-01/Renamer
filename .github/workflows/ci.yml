@@ -1,0 +1,35 @@
+name: ci
+
+# Fast checks on every push and pull request. Releases stay with the
+# tag-triggered release workflow; this one only proves the tree is healthy.
+
+on:
+  push:
+    branches:
+      - master
+      - main
+  pull_request:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Engine tests
+        run: npm test
+
+      - name: Build
+        run: npm run build
