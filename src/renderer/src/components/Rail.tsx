@@ -10,7 +10,13 @@ import type {
 } from '../../../shared/types';
 import type { Preset } from '../../../shared/settings';
 import { MAX_LEVEL } from '../../../shared/depth';
-import { applyReplaceSteps, cleanSteps, describeStep, firstStepProblem } from '../../../shared/replace';
+import {
+  applyReplaceSteps,
+  cleanSteps,
+  describeStep,
+  firstStepProblem,
+  moveStep,
+} from '../../../shared/replace';
 import {
   slotTypeFor,
   type RuleSlot,
@@ -148,6 +154,8 @@ export function Rail({
   const slot = rule[slotType];
   const [presetName, setPresetName] = useState('');
   const [sampleName, setSampleName] = useState('');
+  /** Index of the step row a dragged grip is currently over, if any. */
+  const [dragOver, setDragOver] = useState<number | null>(null);
 
   const setExample = (index: number, patch: Partial<SmartRuleRequest>) => {
     onSlot({
@@ -164,6 +172,18 @@ export function Rail({
       stepsSource: 'typed',
       inferProblem: null,
     });
+  };
+
+  /** Steps run in order, so reordering changes what the rule does. */
+  const reorderSteps = (from: number, to: number) => {
+    const next = moveStep(slot.steps, from, to);
+    if (next === slot.steps) return;
+    onSlot({ steps: next, stepsSource: 'typed', inferProblem: null });
+  };
+
+  const dragStep = (from: number, to: number) => {
+    setDragOver(null);
+    reorderSteps(from, to);
   };
 
   const filled = slot.examples.filter((e) => e.current.trim() && e.desired.trim()).length;
@@ -410,7 +430,48 @@ export function Rail({
               </p>
             ) : (
               slot.steps.map((step, index) => (
-                <div className="step-edit" key={index}>
+                <div
+                  className={dragOver === index ? 'step-edit drag-over' : 'step-edit'}
+                  key={index}
+                  onDragOver={(event) => {
+                    event.preventDefault();
+                    setDragOver(index);
+                  }}
+                  onDragLeave={() => setDragOver((current) => (current === index ? null : current))}
+                  onDrop={(event) => {
+                    event.preventDefault();
+                    const from = Number(event.dataTransfer.getData('text/step'));
+                    if (Number.isInteger(from)) dragStep(from, index);
+                    else setDragOver(null);
+                  }}
+                >
+                  <span
+                    className="step-grip"
+                    draggable
+                    title="Drag to reorder, or Alt + Arrow keys"
+                    aria-label={`Reorder step ${index + 1}`}
+                    onDragStart={(event) => {
+                      event.dataTransfer.setData('text/step', String(index));
+                      event.dataTransfer.effectAllowed = 'move';
+                    }}
+                    onDragEnd={() => setDragOver(null)}
+                    onKeyDown={(event) => {
+                      if (event.altKey && event.key === 'ArrowUp' && index > 0) {
+                        event.preventDefault();
+                        dragStep(index, index - 1);
+                      }
+                      if (
+                        event.altKey &&
+                        event.key === 'ArrowDown' &&
+                        index < slot.steps.length - 1
+                      ) {
+                        event.preventDefault();
+                        dragStep(index, index + 1);
+                      }
+                    }}
+                  >
+                    ⠿
+                  </span>
                   <div className="step-line">
                     <input
                       className="field"

@@ -15,7 +15,7 @@ import {
   toSavedRule,
 } from '../src/renderer/src/lib/rules.ts';
 import { describeNameProblem } from '../src/shared/names.ts';
-import { applyReplaceSteps } from '../src/shared/replace.ts';
+import { applyReplaceSteps, moveStep } from '../src/shared/replace.ts';
 import { dominantDepth, withinDepth } from '../src/shared/depth.ts';
 
 const HASH_RULE = '^(?<base>.+)_[0-9a-f]{6}$';
@@ -622,6 +622,49 @@ async function main() {
     'and it asks for a second example',
     !oneReplace.ok && oneReplace.reason,
     'need-more',
+  );
+
+  console.log('\n17. moving a step changes the order it runs in');
+  const steps3 = [
+    { find: 'a', replace: '1', regex: false },
+    { find: 'b', replace: '2', regex: false },
+    { find: 'c', replace: '3', regex: false },
+  ];
+  check(
+    'moving the first step last reorders the list',
+    moveStep(steps3, 0, 2).map((step) => step.find),
+    ['b', 'c', 'a'],
+  );
+  check(
+    'moving the last step first works too',
+    moveStep(steps3, 2, 0).map((step) => step.find),
+    ['c', 'a', 'b'],
+  );
+  check('a no-op move returns the same order', moveStep(steps3, 1, 1), steps3);
+  check('an out-of-range target changes nothing', moveStep(steps3, 0, 9), steps3);
+  check('an out-of-range source changes nothing', moveStep(steps3, -1, 0), steps3);
+  check(
+    'the input list is never mutated',
+    (moveStep(steps3, 0, 2), steps3.map((step) => step.find)),
+    ['a', 'b', 'c'],
+  );
+  check(
+    'order decides the result: a→b then b→c differs from b→c then a→b',
+    [
+      applyReplaceSteps('ab', [
+        { find: 'a', replace: 'b', regex: false },
+        { find: 'b', replace: 'c', regex: false },
+      ]),
+      applyReplaceSteps('ab', moveStep(
+        [
+          { find: 'a', replace: 'b', regex: false },
+          { find: 'b', replace: 'c', regex: false },
+        ],
+        0,
+        1,
+      )),
+    ],
+    ['cc', 'bc'],
   );
 
   const hashInfer = Renamer.inferRule(

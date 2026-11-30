@@ -1173,6 +1173,59 @@ async function main() {
     false,
   );
 
+  console.log('\n=== steps can be reordered ===');
+
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.rail .add')].find((b) => b.textContent.includes('Add step'))?.click()`,
+  );
+  await sleep(200);
+  await evaluate(cdp, setStepField(2, 'find', 'DR '));
+  await sleep(150);
+  await evaluate(cdp, setStepField(2, 'replace', 'DR-'));
+  await sleep(200);
+
+  const summaryOrder = `document.querySelectorAll('.step-summary li code')`;
+  check(
+    'two steps are listed in order',
+    await evaluate(cdp, `[...${summaryOrder}].map((c) => c.textContent)`),
+    ['page_ → pg-', 'DR  → DR-'],
+  );
+
+  await evaluate(
+    cdp,
+    `document.querySelector('.step-grip[aria-label="Reorder step 2"]')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true }))`,
+  );
+  await sleep(250);
+  check(
+    'moving step 2 up swaps the order',
+    await evaluate(cdp, `[...${summaryOrder}].map((c) => c.textContent)`),
+    ['DR  → DR-', 'page_ → pg-'],
+  );
+  check(
+    'the tester follows the new order',
+    await evaluate(cdp, setSample('page_01_DR 4_a1b2c3.png')),
+    true,
+  );
+  await sleep(250);
+  check(
+    'and the final name reflects both steps in their new order',
+    await evaluate(cdp, `document.querySelector('.tester-final code')?.textContent ?? null`),
+    'pg-01_DR-4_a1b2c3.png',
+  );
+
+  // Back to the single-step rule the later sections expect.
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.step-edit button')].find((b) => b.getAttribute('aria-label')?.startsWith('Remove step 2'))?.click()`,
+  );
+  await sleep(200);
+  check(
+    'removing the extra step restores the rule',
+    await evaluate(cdp, `document.querySelectorAll('.step-edit').length`),
+    1,
+  );
+
   console.log('\n=== the screenshot failure, through the interface ===');
 
   await evaluate(

@@ -652,6 +652,46 @@ header {
   border: 1px solid var(--line);
   border-radius: 7px;
   background: var(--panel);
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr);
+  gap: 2px 6px;
+  align-items: center;
+}
+.step-grip {
+  grid-column: 1;
+  grid-row: 1;
+}
+.step-edit > .step-line {
+  grid-column: 2;
+  grid-row: 1;
+}
+.step-edit > .step-tools {
+  grid-column: 2;
+  grid-row: 2;
+}
+.step-edit.drag-over {
+  border-color: var(--line-strong);
+  background: var(--sunk);
+}
+.step-grip {
+  cursor: grab;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1;
+  padding: 2px 1px;
+  border-radius: 4px;
+  user-select: none;
+  text-align: center;
+}
+.step-grip:hover {
+  color: var(--ink);
+  background: var(--sunk);
+}
+.step-grip:active {
+  cursor: grabbing;
+}
+.step-grip:focus-visible {
+  outline: 1px solid var(--line-strong);
 }
 .step-line {
   display: grid;

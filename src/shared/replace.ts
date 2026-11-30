@@ -21,6 +21,25 @@ export function cleanSteps(steps: readonly ReplaceStep[]): ReplaceStep[] {
   return steps.filter((step) => step.find !== '' || step.replace !== '');
 }
 
+/**
+ * Move one step to another position, shifting the rest. Out-of-range or
+ * no-op moves return the same list; the order of steps is the order they
+ * run in, so this is the single source of truth for drag and keyboard.
+ */
+export function moveStep(
+  steps: readonly ReplaceStep[],
+  from: number,
+  to: number,
+): ReplaceStep[] {
+  if (from === to) return [...steps];
+  if (from < 0 || from >= steps.length) return [...steps];
+  if (to < 0 || to >= steps.length) return [...steps];
+  const next = [...steps];
+  const [moved] = next.splice(from, 1);
+  next.splice(to, 0, moved);
+  return next;
+}
+
 /** Why this step cannot run, or null when it can. */
 export function describeStepProblem(step: ReplaceStep): string | null {
   if (!step.find) return 'Find text is empty';
