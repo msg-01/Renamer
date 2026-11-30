@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import type {
+  CaseStep,
   DepthMode,
   DepthSource,
   ItemScope,
@@ -21,6 +22,7 @@ import {
   describeStep,
   firstStepProblem,
   moveStep,
+  newCaseStep,
   newNumberingStep,
 } from '../../../shared/replace';
 import {
@@ -185,7 +187,7 @@ export function Rail({
    */
   const setStep = (
     index: number,
-    patch: Partial<ReplaceTextStep> | Partial<NumberingStep>,
+    patch: Partial<ReplaceTextStep> | Partial<NumberingStep> | Partial<CaseStep>,
   ) => {
     onSlot({
       steps: slot.steps.map((step, i) =>
@@ -513,7 +515,15 @@ export function Rail({
                   >
                     ⠿
                   </span>
-                  <div className={step.kind === 'number' ? 'step-line step-number' : 'step-line'}>
+                  <div
+                    className={
+                      step.kind === 'number'
+                        ? 'step-line step-number'
+                        : step.kind === 'case'
+                          ? 'step-line step-case'
+                          : 'step-line'
+                    }
+                  >
                     {step.kind === 'number' ? (
                       <>
                         <select
@@ -580,6 +590,38 @@ export function Rail({
                           }
                         />
                       </>
+                    ) : step.kind === 'case' ? (
+                      <>
+                        <input
+                          className="field"
+                          value={step.find}
+                          disabled={busy}
+                          spellCheck={false}
+                          aria-label={`Step ${index + 1} find`}
+                          placeholder="Find (blank = whole name)"
+                          onChange={(event) => setStep(index, { find: event.target.value })}
+                        />
+                        <select
+                          className="field"
+                          value={step.mode}
+                          disabled={busy}
+                          aria-label={`Step ${index + 1} case`}
+                          onChange={(event) =>
+                            setStep(index, {
+                              mode:
+                                event.target.value === 'upper'
+                                  ? 'upper'
+                                  : event.target.value === 'lower'
+                                    ? 'lower'
+                                    : 'title',
+                            })
+                          }
+                        >
+                          <option value="title">Title Case</option>
+                          <option value="upper">UPPER</option>
+                          <option value="lower">lower</option>
+                        </select>
+                      </>
                     ) : (
                       <>
                         <input
@@ -612,7 +654,11 @@ export function Rail({
                         type="button"
                         className="chip"
                         aria-pressed={step.regex}
-                        title="Treat Find as a regular expression; $1… are allowed in Replace"
+                        title={
+                          step.kind === 'case'
+                            ? 'Treat Find as a regular expression; every match changes case'
+                            : 'Treat Find as a regular expression; $1… are allowed in Replace'
+                        }
                         disabled={busy}
                         onClick={() => setStep(index, { regex: !step.regex })}
                       >
@@ -682,6 +728,21 @@ export function Rail({
                 }
               >
                 <PlusIcon /> Add numbering
+              </button>
+              <button
+                type="button"
+                className="add"
+                disabled={busy}
+                title="Change the case of the whole name or of every match"
+                onClick={() =>
+                  onSlot({
+                    steps: [...slot.steps, newCaseStep()],
+                    stepsSource: 'typed',
+                    inferProblem: null,
+                  })
+                }
+              >
+                <PlusIcon /> Add case
               </button>
             </div>
 

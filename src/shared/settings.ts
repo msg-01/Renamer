@@ -138,6 +138,15 @@ function sanitizeSteps(raw: unknown): ReplaceStep[] {
           ...(step.disabled === true ? { disabled: true } : {}),
         };
       }
+      if (step.kind === 'case') {
+        return {
+          kind: 'case',
+          find: asString(step.find, MAX_NAME * 4),
+          regex: step.regex === true,
+          mode: step.mode === 'upper' || step.mode === 'lower' ? step.mode : 'title',
+          ...(step.disabled === true ? { disabled: true } : {}),
+        };
+      }
       return {
         find: asString(step.find, MAX_NAME * 4),
         replace: asString(step.replace, MAX_NAME * 4),

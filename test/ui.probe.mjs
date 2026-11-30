@@ -1335,6 +1335,95 @@ async function main() {
     1,
   );
 
+  console.log('\n=== a case step rewrites without replacing ===');
+
+  const addCase = `[...document.querySelectorAll('.rail .add')].find((b) => b.textContent.includes('Add case'))`;
+  check('the rail offers a case step', await evaluate(cdp, `Boolean(${addCase})`), true);
+  await evaluate(cdp, `${addCase}?.click()`);
+  await sleep(250);
+  check(
+    'adding one creates a second step',
+    await evaluate(cdp, `document.querySelectorAll('.step-edit').length`),
+    2,
+  );
+  check(
+    'it defaults to Title Case',
+    await evaluate(cdp, `document.querySelector('select[aria-label="Step 2 case"]')?.value`),
+    'title',
+  );
+  check(
+    'and a blank find',
+    await evaluate(cdp, `document.querySelector('input[aria-label="Step 2 find"]')?.value`),
+    '',
+  );
+  check(
+    'the placeholder says blank means the whole name',
+    await evaluate(cdp, `document.querySelector('input[aria-label="Step 2 find"]')?.placeholder`),
+    'Find (blank = whole name)',
+  );
+
+  await evaluate(cdp, clickRescan);
+  check(
+    'a blank find title-cases the whole name',
+    await waitFor(cdp, `${numberedAfter('page_01_a1b2c3.png')} === 'Pg-01_A1b2c3.png'`, 200),
+    true,
+  );
+  check(
+    'the summary says so',
+    await evaluate(
+      cdp,
+      `[...document.querySelectorAll('.step-summary li code')].map((c) => c.textContent)`,
+    ),
+    ['page_ → pg-', 'Title the whole name'],
+  );
+
+  await evaluate(
+    cdp,
+    `(() => {
+      const input = document.querySelector('input[aria-label="Step 2 find"]');
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      setter.call(input, 'pg-');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    })()`,
+  );
+  await sleep(150);
+  await evaluate(
+    cdp,
+    `(() => {
+      const select = document.querySelector('select[aria-label="Step 2 case"]');
+      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+      setter.call(select, 'upper');
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    })()`,
+  );
+  await evaluate(cdp, clickRescan);
+  check(
+    'only the match is uppercased',
+    await waitFor(cdp, `${numberedAfter('page_01_a1b2c3.png')} === 'PG-01_a1b2c3.png'`, 200),
+    true,
+  );
+  check(
+    'the summary names the match',
+    await evaluate(
+      cdp,
+      `[...document.querySelectorAll('.step-summary li code')].map((c) => c.textContent)`,
+    ),
+    ['page_ → pg-', 'UPPER "pg-"'],
+  );
+
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.step-edit button')].find((b) => b.getAttribute('aria-label')?.startsWith('Remove step 2'))?.click()`,
+  );
+  await evaluate(cdp, clickRescan);
+  check(
+    'removing the case step restores the rule',
+    await waitFor(cdp, `${numberedAfter('page_01_a1b2c3.png')} === 'pg-01_a1b2c3.png'`, 200),
+    true,
+  );
+
   console.log('\n=== the live step tester ===');
 
   const setSample = (value) => `(() => {

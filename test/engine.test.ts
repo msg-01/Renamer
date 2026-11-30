@@ -23,9 +23,10 @@ import {
   describeStep,
   firstStepProblem,
   moveStep,
+  newCaseStep,
   newNumberingStep,
 } from '../src/shared/replace.ts';
-import type { NumberingStep } from '../src/shared/types.ts';
+import type { CaseStep, NumberingStep } from '../src/shared/types.ts';
 import { dominantDepth, withinDepth } from '../src/shared/depth.ts';
 
 const HASH_RULE = '^(?<base>.+)_[0-9a-f]{6}$';
@@ -894,6 +895,92 @@ async function main() {
     [10, 11, 12, 13, 14, 15, 16],
   );
 
+  console.log('\n17e. case steps rewrite without replacing');
+
+  const cased = (patch: Partial<CaseStep> = {}) => ({ ...newCaseStep(), ...patch });
+
+  check(
+    'title case the whole name',
+    applyReplaceSteps('CHAPTER 1 - the beginning', [cased()]),
+    'Chapter 1 - The Beginning',
+  );
+  check(
+    'upper the whole name',
+    applyReplaceSteps('chapter one', [cased({ mode: 'upper' })]),
+    'CHAPTER ONE',
+  );
+  check(
+    'lower the whole name',
+    applyReplaceSteps('CHAPTER One', [cased({ mode: 'lower' })]),
+    'chapter one',
+  );
+  check(
+    'title case keeps digits with their neighbours',
+    applyReplaceSteps('a1b2_c3', [cased()]),
+    'A1b2_C3',
+  );
+  check(
+    'only the match changes',
+    applyReplaceSteps('chapter one', [cased({ find: 'chapter', mode: 'upper' })]),
+    'CHAPTER one',
+  );
+  check(
+    'every literal match changes',
+    applyReplaceSteps('ab-ab', [cased({ find: 'ab', mode: 'upper' })]),
+    'AB-AB',
+  );
+  check(
+    'regex matches change case',
+    applyReplaceSteps('abc DEF ghi', [
+      cased({ find: '[a-z]+', regex: true, mode: 'upper' }),
+    ]),
+    'ABC DEF GHI',
+  );
+  check(
+    'a paused case step does nothing',
+    applyReplaceSteps('chapter', [cased({ disabled: true })]),
+    'chapter',
+  );
+  check('a blank find means the whole name', firstStepProblem([cased()]), null);
+  check('a blank regex find is still an error', firstStepProblem([cased({ regex: true })]), {
+    index: 1,
+    message: 'Find text is empty',
+  });
+  check(
+    'and an invalid blank-regex step does not run',
+    applyReplaceSteps('chapter', [cased({ regex: true })]),
+    'chapter',
+  );
+  check('a case step survives cleanSteps', cleanSteps([cased()]).length, 1);
+  check('the summary describes the whole name', describeStep(cased()), 'Title the whole name');
+  check(
+    'the summary names a match',
+    describeStep(cased({ find: 'chapter', mode: 'upper' })),
+    'UPPER "chapter"',
+  );
+  check(
+    'the summary shows a regex',
+    describeStep(cased({ find: 'x+', regex: true })),
+    'Title /x+/',
+  );
+
+  const caseRuleDir = await makeSandbox('case');
+  const casedItems = await Renamer.scan(caseRuleDir, {
+    rules: { files: { kind: 'replace', steps: [cased({ mode: 'upper' })] } },
+    scope: 'files',
+  });
+  const casedFiles = casedItems.filter((item) => item.status === 'PENDING');
+  check('every file is a target', casedFiles.length, 4);
+  check(
+    'a case rule keeps every extension',
+    casedFiles.every((item) => {
+      const ext = path.extname(item.oldName);
+      const stem = item.oldName.slice(0, item.oldName.length - ext.length);
+      return item.newName === stem.toUpperCase() + ext;
+    }),
+    true,
+  );
+
   const hashInfer = Renamer.inferRule(
     [{ current: 'Chapter 1_bb5ec6', desired: 'Chapter 1' }],
     'pattern',
@@ -1161,6 +1248,8 @@ async function main() {
           steps: [
             { kind: 'number', at: 'end', padding: 99, start: -5, separator: '_' },
             { find: 'a', replace: 'b', regex: false },
+            { kind: 'case', find: '', regex: false, mode: 'upper' },
+            { kind: 'case', find: 'x', regex: false, mode: 'sideways' },
           ],
           stepsSource: 'typed',
         },
@@ -1188,6 +1277,16 @@ async function main() {
     'a text step beside it still parses',
     numberedDoc.lastSession?.rule.files.steps[1],
     { find: 'a', replace: 'b', regex: false },
+  );
+  check(
+    'a case step survives a save',
+    numberedDoc.lastSession?.rule.files.steps[2],
+    { kind: 'case', find: '', regex: false, mode: 'upper' },
+  );
+  check(
+    'an unknown case mode falls back to title',
+    numberedDoc.lastSession?.rule.files.steps[3],
+    { kind: 'case', find: 'x', regex: false, mode: 'title' },
   );
 
   const junkSession = sanitizeSettings({

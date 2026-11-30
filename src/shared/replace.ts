@@ -11,7 +11,7 @@
  * - a regex step must not match the empty string (that would insert text
  *   between every character).
  */
-import type { NumberingStep, ReplaceStep } from './types';
+import type { CaseMode, CaseStep, NumberingStep, ReplaceStep } from './types';
 
 /** Counter settings the editor and sanitizer share. */
 export const MAX_PADDING = 6;
@@ -20,6 +20,11 @@ export const MAX_START = 999999;
 /** What a freshly added numbering step does: `01 - name`. */
 export function newNumberingStep(): NumberingStep {
   return { kind: 'number', at: 'start', padding: 2, start: 1, separator: ' - ' };
+}
+
+/** What a freshly added case step does: Title Case the whole name. */
+export function newCaseStep(): CaseStep {
+  return { kind: 'case', find: '', regex: false, mode: 'title' };
 }
 
 /** Keeps a counter readable even if a hand-edited settings file is wild. */
@@ -32,11 +37,13 @@ export function numberValue(step: NumberingStep, index: number): string {
 /**
  * Steps the editor left blank are not a rule. A row with find text is kept
  * even when its replacement is empty: deleting text is the common case.
+ * Counters and case steps are meaningful with no find text.
  */
 export function cleanSteps(steps: readonly ReplaceStep[]): ReplaceStep[] {
-  return steps.filter(
-    (step) => step.kind === 'number' || step.find !== '' || step.replace !== '',
-  );
+  return steps.filter((step) => {
+    if (step.kind === 'number' || step.kind === 'case') return true;
+    return step.find !== '' || step.replace !== '';
+  });
 }
 
 /**
@@ -62,7 +69,11 @@ export function moveStep(
 export function describeStepProblem(step: ReplaceStep): string | null {
   if (step.kind === 'number') return null;
 
-  if (!step.find) return 'Find text is empty';
+  // A case step with no find text transforms the whole name. A regex still
+  // needs something to match, so a blank one is an error there.
+  if (!step.find && !(step.kind === 'case' && !step.regex)) {
+    return 'Find text is empty';
+  }
 
   if (!step.regex) return null;
 
@@ -100,6 +111,40 @@ export function activeSteps(steps: readonly ReplaceStep[]): ReplaceStep[] {
 }
 
 /**
+ * Title Case: lowercase everything, then capitalize the first letter of each
+ * word. Word boundaries are any non-alphanumeric character, so `my.file_name`
+ * becomes `My.File_Name` and digits keep their neighbours alone.
+ */
+function titleCase(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(
+      /(^|[^\p{L}\p{N}])(\p{L})/gu,
+      (_match, separator: string, letter: string) => separator + letter.toUpperCase(),
+    );
+}
+
+function transformCase(text: string, mode: CaseMode): string {
+  if (mode === 'upper') return text.toUpperCase();
+  if (mode === 'lower') return text.toLowerCase();
+  return titleCase(text);
+}
+
+/**
+ * Rewrites the case of what the step matches. A blank find transforms the
+ * whole name; otherwise every occurrence (or every regex match) is rewritten
+ * in place, so the surrounding name is untouched.
+ */
+function applyCaseStep(name: string, step: CaseStep): string {
+  const transform = (text: string) => transformCase(text, step.mode);
+  // A blank find means "the whole name" only for a literal step. A blank
+  // regex is invalid, and an invalid step must not run.
+  if (!step.find) return step.regex ? name : transform(name);
+  if (step.regex) return name.replace(new RegExp(step.find, 'g'), transform);
+  return name.split(step.find).join(transform(step.find));
+}
+
+/**
  * Runs every step in order. The caller validates first; a blank find is
  * skipped here so a half-typed editor can never loop.
  *
@@ -123,6 +168,11 @@ export function applyReplaceSteps(
       continue;
     }
 
+    if (step.kind === 'case') {
+      out = applyCaseStep(out, step);
+      continue;
+    }
+
     if (!step.find) continue;
 
     if (step.regex) {
@@ -143,6 +193,11 @@ export function describeStep(step: ReplaceStep): string {
     return step.at === 'end'
       ? `name${step.separator}${value}`
       : `${value}${step.separator}name`;
+  }
+  if (step.kind === 'case') {
+    const mode = step.mode === 'upper' ? 'UPPER' : step.mode === 'lower' ? 'lower' : 'Title';
+    if (!step.find) return `${mode} the whole name`;
+    return `${mode} ${step.regex ? `/${step.find}/` : `"${step.find}"`}`;
   }
   const find = step.regex ? `/${step.find}/` : step.find;
   const replace = step.replace === '' ? '(remove)' : step.replace;

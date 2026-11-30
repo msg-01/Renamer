@@ -98,7 +98,25 @@ export interface NumberingStep {
   disabled?: boolean;
 }
 
-export type ReplaceStep = ReplaceTextStep | NumberingStep;
+/** How a case step rewrites the text it matches. */
+export type CaseMode = 'upper' | 'lower' | 'title';
+
+/**
+ * Rewrites the case of every match instead of replacing it.
+ *
+ * A blank `find` (with `regex` off) transforms the whole name, which is the
+ * common "normalize these messy names" case.
+ */
+export interface CaseStep {
+  kind: 'case';
+  find: string;
+  regex: boolean;
+  mode: CaseMode;
+  /** A disabled step stays in the editor but does not run. */
+  disabled?: boolean;
+}
+
+export type ReplaceStep = ReplaceTextStep | NumberingStep | CaseStep;
 
 /**
  * A rule the engine can run.

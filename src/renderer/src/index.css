@@ -715,7 +715,8 @@ header {
 }
 .step-add-row {
   display: flex;
-  gap: 14px;
+  flex-wrap: wrap;
+  gap: 4px 14px;
 }
 .step-line.step-number {
   display: flex;
@@ -724,6 +725,13 @@ header {
 }
 .step-line.step-number .field {
   width: auto;
+}
+.step-line.step-case {
+  grid-template-columns: minmax(0, 1fr) 88px;
+}
+.step-line.step-case .field {
+  font-family: var(--mono);
+  font-size: 10.5px;
 }
 .step-mini {
   display: inline-flex;
