@@ -880,6 +880,23 @@ main {
   font-weight: 600;
   color: var(--ink);
 }
+/* The counts are buttons: each one filters the preview by its status. */
+button.count {
+  background: none;
+  border: 0;
+  padding: 2px 4px;
+  border-radius: 5px;
+  cursor: pointer;
+  font: inherit;
+  transition: background 0.12s;
+}
+button.count:hover {
+  background: var(--sunk);
+}
+button.count[aria-pressed='true'] {
+  background: var(--sunk);
+  box-shadow: inset 0 0 0 1px currentColor;
+}
 
 .bar {
   display: flex;

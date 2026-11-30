@@ -78,6 +78,34 @@ export function isTarget(item: RenameItem, plan: Plan): boolean {
   );
 }
 
+/** The one-click row filters. Each matches one of the header counts. */
+export type StatusChip = 'ready' | 'need' | 'unchanged' | 'blocked';
+
+/**
+ * A row passes when it matches any active chip; no chips means show everything.
+ * The membership rules mirror the header counts exactly, so a chip never hides
+ * a row its own count claims to include.
+ */
+export function matchesStatusChips(
+  item: RenameItem,
+  chips: ReadonlySet<StatusChip>,
+  plan: Plan,
+): boolean {
+  if (chips.size === 0) return true;
+  if (chips.has('ready') && isTarget(item, plan)) return true;
+  if (chips.has('need') && !item.matched) return true;
+  if (
+    chips.has('unchanged') &&
+    item.matched &&
+    item.status === 'SKIPPED' &&
+    item.newName === item.oldName
+  ) {
+    return true;
+  }
+  if (chips.has('blocked') && plan.blocked.has(item.oldPath)) return true;
+  return false;
+}
+
 /**
  * Build the path hierarchy from the flat scan result.
  *

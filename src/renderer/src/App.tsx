@@ -35,7 +35,9 @@ import {
   isTarget,
   matchesFilter,
   pruneTree,
+  matchesStatusChips,
   type Plan,
+  type StatusChip,
   type TreeNode,
 } from './lib/preview';
 import { count } from './lib/format';
@@ -74,6 +76,8 @@ export default function App() {
   const [scan, setScan] = useState<ScanResult | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [filter, setFilter] = useState('');
+  /** Status chips currently filtering the preview; empty means show everything. */
+  const [statusFilter, setStatusFilter] = useState<Set<StatusChip>>(new Set());
   const [view, setView] = useState<ViewMode>('tree');
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [tab, setTab] = useState<'workspace' | 'history'>('workspace');
@@ -231,6 +235,8 @@ export default function App() {
 
         applyDepth(applied);
         setScan(result);
+        // Statuses changed; stale chips would silently hide the new rows.
+        setStatusFilter(new Set());
         setSelected(
           new Set(
             result.items
@@ -292,6 +298,7 @@ export default function App() {
       setScan(null);
       setSelected(new Set());
       setExpanded(new Set());
+      setStatusFilter(new Set());
       applyDepth(fresh);
       const result = await runScan(picked, rulesRef.current, scope, fresh);
 
@@ -718,8 +725,11 @@ export default function App() {
 
   const needle = filter.trim().toLowerCase();
   const visible = useMemo(
-    () => inWindow.filter((item) => matchesFilter(item, needle)),
-    [inWindow, needle],
+    () =>
+      inWindow.filter(
+        (item) => matchesFilter(item, needle) && matchesStatusChips(item, statusFilter, plan),
+      ),
+    [inWindow, needle, statusFilter, plan],
   );
   const targets = useMemo(() => visible.filter((item) => isTarget(item, plan)), [visible, plan]);
   const outliers = useMemo(() => visible.filter((item) => !item.matched), [visible]);
@@ -735,8 +745,20 @@ export default function App() {
   );
 
   const tree = useMemo(
-    () => (scan ? pruneTree(buildTree(scan.rootPath, scan.items), needle) : []),
-    [scan, needle],
+    () =>
+      scan
+        ? pruneTree(
+            buildTree(
+              scan.rootPath,
+              scan.items.filter(
+                (item) =>
+                  matchesFilter(item, needle) && matchesStatusChips(item, statusFilter, plan),
+              ),
+            ),
+            '',
+          )
+        : [],
+    [scan, needle, statusFilter, plan],
   );
   const stats = useMemo(() => computeStats(tree, plan), [tree, plan]);
 
@@ -764,6 +786,16 @@ export default function App() {
     [inWindow],
   );
   const conflictCount = blocked.size;
+
+  /** Chips are independent: clicking one toggles just that subset. */
+  const toggleChip = (chip: StatusChip) => {
+    setStatusFilter((current) => {
+      const next = new Set(current);
+      if (next.has(chip)) next.delete(chip);
+      else next.add(chip);
+      return next;
+    });
+  };
 
   const apply = async () => {
     if (!scan || activeSelection.length === 0) return;
@@ -994,27 +1026,51 @@ export default function App() {
 
             {tab === 'workspace' && scan && (
               <div className="counts">
-                <span className="count ok">
+                <button
+                  type="button"
+                  className="count ok"
+                  aria-pressed={statusFilter.has('ready')}
+                  title="Show only rows ready to rename"
+                  onClick={() => toggleChip('ready')}
+                >
                   <i aria-hidden="true" />
                   <em>{count(readyCount)}</em> ready
-                </span>
+                </button>
                 {needCount > 0 && (
-                  <span className="count warn">
+                  <button
+                    type="button"
+                    className="count warn"
+                    aria-pressed={statusFilter.has('need')}
+                    title="Show only outliers the rule missed"
+                    onClick={() => toggleChip('need')}
+                  >
                     <i aria-hidden="true" />
                     <em>{count(needCount)}</em> need you
-                  </span>
+                  </button>
                 )}
                 {unchangedCount > 0 && (
-                  <span className="count idle">
+                  <button
+                    type="button"
+                    className="count idle"
+                    aria-pressed={statusFilter.has('unchanged')}
+                    title="Show only rows that are already correct"
+                    onClick={() => toggleChip('unchanged')}
+                  >
                     <i aria-hidden="true" />
                     <em>{count(unchangedCount)}</em> already correct
-                  </span>
+                  </button>
                 )}
                 {conflictCount + failedCount > 0 && (
-                  <span className="count danger">
+                  <button
+                    type="button"
+                    className="count danger"
+                    aria-pressed={statusFilter.has('blocked')}
+                    title="Show only blocked rows"
+                    onClick={() => toggleChip('blocked')}
+                  >
                     <i aria-hidden="true" />
                     <em>{count(conflictCount + failedCount)}</em> blocked
-                  </span>
+                  </button>
                 )}
               </div>
             )}
@@ -1176,6 +1232,11 @@ export default function App() {
                     onToggleItem={toggleOne}
                     onToggleBranch={toggleBranch}
                     onToggleRow={toggleOne}
+                    emptyNote={
+                      statusFilter.size > 0
+                        ? 'No rows match the active status filters. Click a count above to clear them.'
+                        : undefined
+                    }
                     onExpand={(key) =>
                       setExpanded((previous) => {
                         const next = new Set(previous);

@@ -381,6 +381,71 @@ async function main() {
   check('footer agrees', both.footer, '6 of 6 selected');
   check('outliers are counted', both.counts.includes('2 need you'), true);
 
+  console.log('\n=== the counts are filters, not just numbers ===');
+
+  const rowCount = `document.querySelectorAll('.trow').length`;
+  const rowVisible = (name) =>
+    `[...document.querySelectorAll('.trow .tname')].some((n) => n.textContent === ${JSON.stringify(name)})`;
+  const allRows = await evaluate(cdp, rowCount);
+
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.count')].find((c) => c.textContent.includes('need you'))?.click()`,
+  );
+  await sleep(250);
+  check(
+    'clicking "need you" keeps the outlier',
+    await evaluate(cdp, rowVisible('notes.txt')),
+    true,
+  );
+  check(
+    'and hides the rows that are ready',
+    await evaluate(cdp, `document.querySelectorAll('.trow[data-sel="true"]').length`),
+    0,
+  );
+  check(
+    'the chip reads as pressed',
+    await evaluate(
+      cdp,
+      `[...document.querySelectorAll('.count')].find((c) => c.textContent.includes('need you'))?.getAttribute('aria-pressed')`,
+    ),
+    'true',
+  );
+
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.count')].find((c) => c.textContent.includes('ready'))?.click()`,
+  );
+  await sleep(250);
+  check(
+    'chips add up: ready rows join the outliers',
+    await evaluate(cdp, rowCount),
+    allRows,
+  );
+
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.count')].find((c) => c.textContent.includes('need you'))?.click()`,
+  );
+  await sleep(250);
+  check(
+    'unpressing "need you" takes its rows back out',
+    await evaluate(cdp, rowVisible('notes.txt')),
+    false,
+  );
+
+  // Leave no chip pressed: the rest of the probe expects the full preview.
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.count')].find((c) => c.textContent.includes('ready'))?.click()`,
+  );
+  await sleep(250);
+  check(
+    'clearing the last chip restores the whole preview',
+    await evaluate(cdp, rowCount),
+    allRows,
+  );
+
   console.log('\n=== ancestors are containers, not targets ===');
   const containers = both.rows.filter((row) => row.ctx === 'container');
   check('container count', containers.length, 3);

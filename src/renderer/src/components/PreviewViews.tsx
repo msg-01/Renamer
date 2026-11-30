@@ -85,6 +85,7 @@ export function PreviewViews({
   onExpand,
   onEdit,
   onSetMany,
+  emptyNote,
 }: {
   view: ViewMode;
   tree: TreeNode[];
@@ -94,6 +95,8 @@ export function PreviewViews({
   plan: Plan;
   stats: Map<string, TreeStats>;
   expanded: Set<string>;
+  /** Shown instead of "Nothing to show." when a filter hides every row. */
+  emptyNote?: string;
   rootPath: string;
   onToggleItem: (item: RenameItem) => void;
   onToggleBranch: (node: TreeNode) => void;
@@ -172,7 +175,7 @@ export function PreviewViews({
         </div>
 
         {rows.length === 0 ? (
-          <div className="sheet-empty">Nothing to show.</div>
+          <div className="sheet-empty">{emptyNote ?? 'Nothing to show.'}</div>
         ) : (
           <div className="tree" role="tree">
             {rows.map(({ node }) => {
@@ -368,7 +371,7 @@ export function PreviewViews({
             })}
           </tbody>
         </table>
-        {flatRows.length === 0 && <div className="sheet-empty">Nothing to show.</div>}
+        {flatRows.length === 0 && <div className="sheet-empty">{emptyNote ?? 'Nothing to show.'}</div>}
         {capNote}
       </>
     );
@@ -425,7 +428,7 @@ export function PreviewViews({
             </div>
           );
         })}
-        {flatRows.length === 0 && <div className="sheet-empty">Nothing to show.</div>}
+        {flatRows.length === 0 && <div className="sheet-empty">{emptyNote ?? 'Nothing to show.'}</div>}
         {capNote}
       </>
     );
@@ -505,7 +508,7 @@ export function PreviewViews({
           </div>
         );
       })}
-      {flatRows.length === 0 && <div className="sheet-empty">Nothing to show.</div>}
+      {flatRows.length === 0 && <div className="sheet-empty">{emptyNote ?? 'Nothing to show.'}</div>}
       {capNote}
     </>
   );
