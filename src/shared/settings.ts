@@ -125,6 +125,7 @@ function sanitizeSteps(raw: unknown): ReplaceStep[] {
       find: asString(step.find, MAX_NAME * 4),
       replace: asString(step.replace, MAX_NAME * 4),
       regex: step.regex === true,
+      ...(step.disabled === true ? { disabled: true } : {}),
     }))
     .slice(0, MAX_STEPS);
 }

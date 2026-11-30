@@ -15,7 +15,7 @@ import {
   toSavedRule,
 } from '../src/renderer/src/lib/rules.ts';
 import { describeNameProblem } from '../src/shared/names.ts';
-import { applyReplaceSteps, moveStep } from '../src/shared/replace.ts';
+import { activeSteps, applyReplaceSteps, firstStepProblem, moveStep } from '../src/shared/replace.ts';
 import { dominantDepth, withinDepth } from '../src/shared/depth.ts';
 
 const HASH_RULE = '^(?<base>.+)_[0-9a-f]{6}$';
@@ -665,6 +665,86 @@ async function main() {
       )),
     ],
     ['cc', 'bc'],
+  );
+
+  console.log('\n17b. a disabled step stays in the editor but does not run');
+  const skippable = [
+    { find: 'a', replace: '1', regex: false },
+    { find: 'b', replace: '2', regex: false, disabled: true },
+    { find: 'c', replace: '3', regex: false },
+  ];
+  check(
+    'applyReplaceSteps skips the disabled step',
+    applyReplaceSteps('abc', skippable),
+    '1b3',
+  );
+  check(
+    'activeSteps drops it from the running set',
+    activeSteps(skippable).map((step) => step.find),
+    ['a', 'c'],
+  );
+  check(
+    'a disabled step with a broken regex cannot block',
+    firstStepProblem([
+      { find: '(', replace: '', regex: true, disabled: true },
+      { find: 'x', replace: 'y', regex: false },
+    ]),
+    null,
+  );
+  check(
+    'the same broken regex blocks while enabled',
+    /^Invalid regex/.test(
+      firstStepProblem([
+        { find: '(', replace: '', regex: true },
+        { find: 'x', replace: 'y', regex: false },
+      ])?.message ?? '',
+    ),
+    true,
+  );
+  const withDisabled = sanitizeSettings({
+    version: 1,
+    lastSession: {
+      rootPath: 'C:\\x',
+      scope: 'files',
+      depthLevel: 1,
+      depthMode: 'only',
+      depthSource: 'manual',
+      rule: {
+        files: {
+          mode: 'replace',
+          pattern: '',
+          patternSource: 'typed',
+          examples: [{ current: '', desired: '' }],
+          steps: [
+            { find: 'a', replace: '1', regex: false, disabled: true },
+            { find: 'b', replace: '2', regex: false },
+          ],
+          stepsSource: 'typed',
+        },
+        folders: {
+          mode: 'smart',
+          pattern: '',
+          patternSource: 'default',
+          examples: [{ current: '', desired: '' }],
+          steps: [],
+          stepsSource: 'typed',
+        },
+        sameRule: true,
+        active: 'files',
+      },
+    },
+    recentFolders: [],
+    presets: [],
+  });
+  check(
+    'a disabled step survives the settings sanitizer',
+    withDisabled.lastSession?.rule.files.steps[0],
+    { find: 'a', replace: '1', regex: false, disabled: true },
+  );
+  check(
+    'an enabled step comes back without the flag',
+    withDisabled.lastSession?.rule.files.steps[1],
+    { find: 'b', replace: '2', regex: false },
   );
 
   const hashInfer = Renamer.inferRule(

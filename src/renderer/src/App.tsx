@@ -965,6 +965,7 @@ export default function App() {
           onSavePreset={savePreset}
           onApplyPreset={applyPreset}
           onDeletePreset={deletePreset}
+          onRescan={rescan}
           depthMode={depth.mode}
           depthLevel={depth.level}
           depthSource={depth.source}

@@ -693,6 +693,9 @@ header {
 .step-grip:focus-visible {
   outline: 1px solid var(--line-strong);
 }
+.step-edit.step-off {
+  opacity: 0.55;
+}
 .step-line {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 12px minmax(0, 1fr);

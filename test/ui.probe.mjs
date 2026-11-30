@@ -1214,16 +1214,22 @@ async function main() {
     'pg-01_DR-4_a1b2c3.png',
   );
 
-  // Back to the single-step rule the later sections expect.
+  // Back to the single-step rule the later sections expect: drop the DR step
+  // that was moved to the top, so the page_ step is the one that remains.
   await evaluate(
     cdp,
-    `[...document.querySelectorAll('.step-edit button')].find((b) => b.getAttribute('aria-label')?.startsWith('Remove step 2'))?.click()`,
+    `[...document.querySelectorAll('.step-edit button')].find((b) => b.getAttribute('aria-label')?.startsWith('Remove step 1'))?.click()`,
   );
   await sleep(200);
   check(
     'removing the extra step restores the rule',
     await evaluate(cdp, `document.querySelectorAll('.step-edit').length`),
     1,
+  );
+  check(
+    'the remaining step is the page_ rule',
+    await evaluate(cdp, `document.querySelector('.step-summary li code')?.textContent`),
+    'page_ → pg-',
   );
 
   console.log('\n=== jump-to-folder ===');
@@ -1270,6 +1276,59 @@ async function main() {
     'the button says what it does',
     await evaluate(cdp, `document.querySelector('button.reveal')?.getAttribute('title')`),
     'Show in Explorer',
+  );
+
+  console.log('\n=== a step can be skipped without deleting it ===');
+
+  const skipChip = `[...document.querySelectorAll('.step-edit .chip')].find((b) => b.textContent.trim() === 'skip')`;
+  check(
+    'each step offers a skip toggle',
+    await evaluate(cdp, `Boolean(${skipChip})`),
+    true,
+  );
+  await evaluate(cdp, `${skipChip}?.click()`);
+  await sleep(400);
+  check(
+    'the skipped step reads as off',
+    await evaluate(cdp, `${skipChip}?.getAttribute('aria-pressed')`),
+    'true',
+  );
+  check(
+    'the row is dimmed',
+    await evaluate(cdp, `document.querySelector('.step-edit')?.className.includes('step-off')`),
+    true,
+  );
+  check(
+    'with the only step skipped, nothing is ready',
+    await evaluate(cdp, `document.querySelector('.head p b')?.textContent ?? null`),
+    '0',
+  );
+  check(
+    'the panel calls it paused, not missing',
+    await evaluate(cdp, `document.querySelector('.pattern .label')?.textContent?.trim()`),
+    'All steps skipped',
+  );
+  check(
+    'and says the names stay as they are',
+    await evaluate(cdp, `document.querySelector('.pattern .muted')?.textContent?.trim()`),
+    'Every step is skipped - names stay as they are',
+  );
+  await evaluate(cdp, `${skipChip}?.click()`);
+  await sleep(400);
+  check(
+    'unskipping brings the targets back',
+    await evaluate(cdp, `document.querySelector('.head p b')?.textContent ?? null`),
+    '2',
+  );
+  check(
+    'the panel counts the live step again',
+    await evaluate(cdp, `document.querySelector('.pattern .label')?.textContent?.trim()`),
+    '1 step in use',
+  );
+  check(
+    'and the row is live again',
+    await evaluate(cdp, `document.querySelector('.step-edit')?.className.includes('step-off')`),
+    false,
   );
 
   console.log('\n=== the screenshot failure, through the interface ===');

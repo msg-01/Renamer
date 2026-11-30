@@ -73,6 +73,8 @@ export interface ReplaceStep {
   replace: string;
   /** When true, `find` is a regular expression; otherwise it is literal text. */
   regex: boolean;
+  /** A disabled step stays in the editor but does not run. */
+  disabled?: boolean;
 }
 
 /**

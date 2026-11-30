@@ -62,15 +62,21 @@ export function describeStepProblem(step: ReplaceStep): string | null {
   return null;
 }
 
-/** The first unusable step, with its 1-based position. */
+/** The first unusable step, with its 1-based position. Disabled steps cannot block. */
 export function firstStepProblem(
   steps: readonly ReplaceStep[],
 ): { index: number; message: string } | null {
   for (let i = 0; i < steps.length; i++) {
+    if (steps[i].disabled) continue;
     const message = describeStepProblem(steps[i]);
     if (message) return { index: i + 1, message };
   }
   return null;
+}
+
+/** The steps that actually run: present, non-blank, and not disabled. */
+export function activeSteps(steps: readonly ReplaceStep[]): ReplaceStep[] {
+  return cleanSteps(steps).filter((step) => !step.disabled);
 }
 
 /**
@@ -81,6 +87,7 @@ export function applyReplaceSteps(name: string, steps: readonly ReplaceStep[]): 
   let out = name;
 
   for (const step of steps) {
+    if (step.disabled) continue;
     if (!step.find) continue;
 
     if (step.regex) {

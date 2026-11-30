@@ -11,6 +11,7 @@ import type {
 import type { Preset } from '../../../shared/settings';
 import { MAX_LEVEL } from '../../../shared/depth';
 import {
+  activeSteps,
   applyReplaceSteps,
   cleanSteps,
   describeStep,
@@ -89,7 +90,7 @@ function presetDetail(preset: Preset): string {
     preset.scope === 'both'
       ? rule[rule.active]
       : rule[preset.scope === 'files' ? 'files' : 'folders'];
-  const steps = cleanSteps(slot.steps).length;
+  const steps = activeSteps(slot.steps).length;
   const how =
     slot.mode === 'replace'
       ? `${steps} step${steps === 1 ? '' : 's'}`
@@ -114,6 +115,7 @@ export function Rail({
   onSavePreset,
   onApplyPreset,
   onDeletePreset,
+  onRescan,
   depthMode,
   depthLevel,
   depthSource,
@@ -138,6 +140,8 @@ export function Rail({
   onSavePreset: (name: string) => void;
   onApplyPreset: (id: string) => void;
   onDeletePreset: (id: string) => void;
+  /** Rescan with the current rule: used after a change that must not wait for typing. */
+  onRescan: () => void;
   depthMode: DepthMode;
   depthLevel: number;
   depthSource: DepthSource;
@@ -189,14 +193,16 @@ export function Rail({
   const filled = slot.examples.filter((e) => e.current.trim() && e.desired.trim()).length;
   /** Any complete pair can teach a rule; it need not be the first row. */
   const canInfer = filled > 0;
-  const stepsInUse = cleanSteps(slot.steps);
+  const allSteps = cleanSteps(slot.steps);
+  const stepsInUse = activeSteps(slot.steps);
   const stepProblem = firstStepProblem(stepsInUse);
 
   // "Both" with the link off is the only mode where an empty slot means
   // "this type is left alone". In single-rule mode an empty rule deliberately
   // lists names for manual edit, so the copy must not be shared.
   const perType = scope === 'both' && !rule.sameRule;
-  const hasRule = slot.mode === 'replace' ? stepsInUse.length > 0 : slot.pattern.trim() !== '';
+  // A paused rule is still a rule: the scan leaves those names untouched.
+  const hasRule = slot.mode === 'replace' ? allSteps.length > 0 : slot.pattern.trim() !== '';
 
   const ruleHint =
     scope === 'both' && !rule.sameRule
@@ -431,7 +437,13 @@ export function Rail({
             ) : (
               slot.steps.map((step, index) => (
                 <div
-                  className={dragOver === index ? 'step-edit drag-over' : 'step-edit'}
+                  className={
+                    dragOver === index
+                      ? 'step-edit drag-over'
+                      : step.disabled
+                        ? 'step-edit step-off'
+                        : 'step-edit'
+                  }
                   key={index}
                   onDragOver={(event) => {
                     event.preventDefault();
@@ -505,6 +517,19 @@ export function Rail({
                       onClick={() => setStep(index, { regex: !step.regex })}
                     >
                       .* regex
+                    </button>
+                    <button
+                      type="button"
+                      className="chip"
+                      aria-pressed={step.disabled === true}
+                      title="Keep the step in the editor without running it"
+                      disabled={busy}
+                      onClick={() => {
+                        setStep(index, { disabled: !step.disabled });
+                        onRescan();
+                      }}
+                    >
+                      skip
                     </button>
                     <span className="step-n">Step {index + 1}</span>
                     <button
@@ -599,7 +624,9 @@ export function Rail({
             {!hasRule && perType ? (
               'No rule'
             ) : slot.mode === 'replace' ? (
-              `${stepsInUse.length} step${stepsInUse.length === 1 ? '' : 's'} in use`
+              stepsInUse.length === 0
+                ? 'All steps skipped'
+                : `${stepsInUse.length} step${stepsInUse.length === 1 ? '' : 's'} in use`
             ) : slot.patternSource === 'inferred' ? (
               <>
                 <CheckIcon /> Learned from {filled} {filled === 1 ? 'example' : 'examples'}
@@ -617,7 +644,11 @@ export function Rail({
             </span>
           ) : slot.mode === 'replace' ? (
             stepsInUse.length === 0 ? (
-              <span className="muted">No steps — names are listed for manual edit</span>
+              allSteps.length > 0 ? (
+                <span className="muted">Every step is skipped - names stay as they are</span>
+              ) : (
+                <span className="muted">No steps - names are listed for manual edit</span>
+              )
             ) : (
               <ol className="step-summary">
                 {stepsInUse.slice(0, 4).map((step, index) => (
