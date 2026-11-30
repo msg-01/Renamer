@@ -386,6 +386,24 @@ async function main() {
   const rowCount = `document.querySelectorAll('.trow').length`;
   const rowVisible = (name) =>
     `[...document.querySelectorAll('.trow .tname')].some((n) => n.textContent === ${JSON.stringify(name)})`;
+
+  // The tree starts collapsed; open every branch so deep rows can be judged.
+  const expandedBefore = await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.trow[aria-expanded="true"] .tname')].map((n) => n.textContent)`,
+  );
+  for (let round = 0; round < 4; round++) {
+    const twisties = await evaluate(
+      cdp,
+      `[...document.querySelectorAll('.trow')].filter((r) => r.getAttribute('aria-expanded') === 'false').length`,
+    );
+    if (!twisties) break;
+    await evaluate(
+      cdp,
+      `[...document.querySelectorAll('.trow')].filter((r) => r.getAttribute('aria-expanded') === 'false').forEach((r) => r.querySelector('.ttwist')?.click())`,
+    );
+    await sleep(200);
+  }
   const allRows = await evaluate(cdp, rowCount);
 
   await evaluate(
@@ -445,6 +463,84 @@ async function main() {
     await evaluate(cdp, rowCount),
     allRows,
   );
+
+  console.log('\n=== the filter box narrows the preview as you type ===');
+
+  const setFilterText = (value) => `(() => {
+    const input = document.querySelector('input[aria-label="Filter"]');
+    if (!input) return false;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    setter.call(input, ${JSON.stringify(value)});
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  })()`;
+
+  check('the filter box is there', await evaluate(cdp, `Boolean(document.querySelector('input[aria-label="Filter"]'))`), true);
+
+  await evaluate(cdp, setFilterText('page_01'));
+  await sleep(300);
+  check(
+    'the matching page stays',
+    await evaluate(cdp, rowVisible('page_01_a1b2c3.png')),
+    true,
+  );
+  check(
+    'a row that does not match goes away',
+    await evaluate(cdp, rowVisible('notes.txt')),
+    false,
+  );
+  check(
+    'and at least one row survives',
+    await evaluate(cdp, `${rowCount} > 0`),
+    true,
+  );
+  await evaluate(cdp, setFilterText('zzz-no-match'));
+  await sleep(300);
+  check(
+    'a filter that matches nothing says so',
+    await evaluate(cdp, `document.querySelector('.sheet-empty')?.textContent ?? null`),
+    'Nothing to show.',
+  );
+  await evaluate(cdp, setFilterText(''));
+  await sleep(300);
+  check(
+    'clearing the filter brings every row back',
+    await evaluate(cdp, rowCount),
+    allRows,
+  );
+
+  // Later sections expect the tree exactly as it was. Collapse what this
+  // section opened, then re-open what was open before it.
+  for (let round = 0; round < 4; round++) {
+    const open = await evaluate(
+      cdp,
+      `[...document.querySelectorAll('.trow')].filter((r) => r.getAttribute('aria-expanded') === 'true').length`,
+    );
+    if (!open) break;
+    await evaluate(
+      cdp,
+      `[...document.querySelectorAll('.trow')].filter((r) => r.getAttribute('aria-expanded') === 'true').forEach((r) => r.querySelector('.ttwist')?.click())`,
+    );
+    await sleep(200);
+  }
+  const wanted = JSON.stringify(expandedBefore);
+  for (let round = 0; round < 4; round++) {
+    const missing = await evaluate(
+      cdp,
+      `[...document.querySelectorAll('.trow')]
+        .filter((r) => r.getAttribute('aria-expanded') === 'false'
+          && ${wanted}.includes(r.querySelector('.tname')?.textContent)).length`,
+    );
+    if (!missing) break;
+    await evaluate(
+      cdp,
+      `[...document.querySelectorAll('.trow')]
+        .filter((r) => r.getAttribute('aria-expanded') === 'false'
+          && ${wanted}.includes(r.querySelector('.tname')?.textContent))
+        .forEach((r) => r.querySelector('.ttwist')?.click())`,
+    );
+    await sleep(200);
+  }
 
   console.log('\n=== ancestors are containers, not targets ===');
   const containers = both.rows.filter((row) => row.ctx === 'container');
