@@ -1125,6 +1125,70 @@ async function main() {
   );
   await shot(cdp, 'app-rail-replace.png');
 
+  console.log('\n=== steps copy to the other type slot ===');
+
+  const copyButton = (to) =>
+    `[...document.querySelectorAll('.rail button')].find((b) => b.textContent.trim() === 'Copy steps to ${to}')`;
+  const pickRuleTab = (name) =>
+    `[...document.querySelectorAll('[aria-label="Rule for"] button')].find((b) => b.textContent.trim() === ${JSON.stringify(name)})?.click()`;
+
+  check(
+    'the copy action names its destination',
+    await evaluate(cdp, `Boolean(${copyButton('Folders')})`),
+    true,
+  );
+  await evaluate(cdp, pickRuleTab('Folders'));
+  await sleep(250);
+  check(
+    'an empty slot cannot copy anything',
+    await evaluate(cdp, `${copyButton('Files')}?.disabled`),
+    true,
+  );
+  await evaluate(cdp, pickRuleTab('Files'));
+  await sleep(250);
+  check(
+    'a filled slot can',
+    await evaluate(cdp, `${copyButton('Folders')}?.disabled`),
+    false,
+  );
+  await evaluate(cdp, `${copyButton('Folders')}?.click()`);
+  await sleep(600);
+  check(
+    'the copy rebuilds the preview',
+    await evaluate(cdp, `document.querySelector('.head p b')?.textContent`),
+    '2',
+  );
+  await evaluate(cdp, pickRuleTab('Folders'));
+  await sleep(250);
+  check(
+    'the folders slot now runs Replace',
+    await evaluate(
+      cdp,
+      `[...document.querySelectorAll('.modes button')].find((b) => b.getAttribute('aria-selected') === 'true')?.textContent`,
+    ),
+    'Replace',
+  );
+  check(
+    'and holds the copied step',
+    await evaluate(cdp, `document.querySelector('.step-summary li code')?.textContent`),
+    'page_ → pg-',
+  );
+  check(
+    'the missing-rule warning is gone',
+    await evaluate(
+      cdp,
+      `Boolean([...document.querySelectorAll('.rail .depth-note.warn')].find((p) => p.textContent.includes('No rule for')))`,
+    ),
+    false,
+  );
+  await evaluate(cdp, pickRuleTab('Files'));
+  await sleep(250);
+  check(
+    'the files slot kept its own step',
+    await evaluate(cdp, `document.querySelector('.step-summary li code')?.textContent`),
+    'page_ → pg-',
+  );
+
   console.log('\n=== the live step tester ===');
 
   const setSample = (value) => `(() => {

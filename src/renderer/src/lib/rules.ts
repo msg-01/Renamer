@@ -121,6 +121,28 @@ export function slotTypeFor(scope: ItemScope, state: RuleState): RuleType {
 }
 
 /**
+ * Copies the active slot's steps into the other type's slot.
+ *
+ * The target switches to Replace: steps only run in that language, so copying
+ * them into a slot that kept another mode would silently do nothing. The
+ * source is left exactly as it was, and each copied step is a new object so
+ * editing one slot cannot reach into the other.
+ */
+export function copyStepsToSlot(state: RuleState, target: RuleType): RuleState {
+  return {
+    ...state,
+    [target]: {
+      ...state[target],
+      mode: 'replace',
+      steps: state[state.active].steps.map((step) => ({ ...step })),
+      stepsSource: 'typed',
+      inferProblem: null,
+      note: null,
+    },
+  };
+}
+
+/**
  * The persisted shape of a rule.
  *
  * Editor-only state (`inferProblem`, `note`) is deliberately dropped: it

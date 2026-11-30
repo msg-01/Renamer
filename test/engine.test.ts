@@ -10,6 +10,7 @@ import {
   withRecentFolder,
 } from '../src/shared/settings.ts';
 import {
+  copyStepsToSlot,
   fromSavedRule,
   initialRuleState,
   toSavedRule,
@@ -746,6 +747,37 @@ async function main() {
     withDisabled.lastSession?.rule.files.steps[1],
     { find: 'b', replace: '2', regex: false },
   );
+
+  console.log('\n17c. steps copy from one type slot to the other');
+  const split = initialRuleState();
+  split.sameRule = false;
+  split.files.mode = 'replace';
+  split.files.steps = [
+    { find: 'a', replace: 'b', regex: false },
+    { find: 'c', replace: 'd', regex: false, disabled: true },
+  ];
+  split.files.stepsSource = 'typed';
+  split.folders.mode = 'smart';
+  split.folders.pattern = 'keep me';
+
+  const withCopy = copyStepsToSlot(split, 'folders');
+  check(
+    'the target gets the steps',
+    withCopy.folders.steps.map((step) => step.find),
+    ['a', 'c'],
+  );
+  check('a paused step stays paused', withCopy.folders.steps[1].disabled, true);
+  check('the target switches to Replace', withCopy.folders.mode, 'replace');
+  check('the target pattern is left alone', withCopy.folders.pattern, 'keep me');
+  check('the source keeps its steps', split.files.steps.length, 2);
+  check('the target had none before', split.folders.steps, []);
+  check(
+    'the copy is a new array of new objects',
+    withCopy.folders.steps !== split.files.steps &&
+      withCopy.folders.steps[0] !== split.files.steps[0],
+    true,
+  );
+  check('the types still have separate rules', withCopy.sameRule, false);
 
   const hashInfer = Renamer.inferRule(
     [{ current: 'Chapter 1_bb5ec6', desired: 'Chapter 1' }],

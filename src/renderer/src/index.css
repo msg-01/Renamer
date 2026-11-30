@@ -1712,6 +1712,12 @@ tbody tr:hover .arrow-cell {
   opacity: 0.45;
   cursor: not-allowed;
 }
+.copy-steps {
+  display: block;
+  width: 100%;
+  margin-top: 8px;
+  text-align: center;
+}
 
 .footer {
   display: flex;

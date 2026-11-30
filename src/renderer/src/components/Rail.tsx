@@ -109,6 +109,7 @@ export function Rail({
   onSlot,
   onSameRule,
   onActiveType,
+  onCopySteps,
   onInfer,
   ruleGaps,
   presets,
@@ -134,6 +135,8 @@ export function Rail({
   onSlot: (patch: Partial<RuleSlot>) => void;
   onSameRule: (next: boolean) => void;
   onActiveType: (next: RuleType) => void;
+  /** Copy the shown slot's steps into the other type's rule. */
+  onCopySteps: (target: RuleType) => void;
   onInfer: () => void;
   ruleGaps: RuleType[];
   presets: Preset[];
@@ -156,6 +159,7 @@ export function Rail({
 }) {
   const slotType = slotTypeFor(scope, rule);
   const slot = rule[slotType];
+  const otherType: RuleType = slotType === 'files' ? 'folders' : 'files';
   const [presetName, setPresetName] = useState('');
   const [sampleName, setSampleName] = useState('');
   /** Index of the step row a dragged grip is currently over, if any. */
@@ -283,6 +287,17 @@ export function Rail({
                     { value: 'files', label: 'Files' },
                   ]}
                 />
+                {perType && (
+                  <button
+                    type="button"
+                    className="quiet copy-steps"
+                    disabled={busy || allSteps.length === 0}
+                    title={`Copy the ${TYPE_LABEL[slotType]} steps into the ${TYPE_LABEL[otherType]} rule`}
+                    onClick={() => onCopySteps(otherType)}
+                  >
+                    Copy steps to {TYPE_LABEL[otherType]}
+                  </button>
+                )}
               </div>
             )}
           </>

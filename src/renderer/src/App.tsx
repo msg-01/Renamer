@@ -42,6 +42,7 @@ import {
 } from './lib/preview';
 import { count } from './lib/format';
 import {
+  copyStepsToSlot,
   fromSavedRule,
   initialRuleState,
   scanRule,
@@ -519,6 +520,19 @@ export default function App() {
     applyRules({ ...rulesRef.current, active: type });
   };
 
+  /**
+   * Copy the active slot's steps into the other type's slot.
+   *
+   * The copy is a discrete decision, so the preview is rebuilt immediately;
+   * waiting for a later keystroke would show a rule that is not the one on
+   * screen. The copied slot switches to Replace because steps only run there.
+   */
+  const copyStepsTo = (target: RuleType) => {
+    const next = copyStepsToSlot(rulesRef.current, target);
+    applyRules(next);
+    if (rootPath) void runScan(rootPath, next, scope, depth);
+  };
+
   const inferRule = async (override?: 'pattern' | 'replace') => {
     const current = rulesRef.current;
     const source = current[slotTypeFor(scope, current)];
@@ -959,6 +973,7 @@ export default function App() {
           onSlot={updateSlot}
           onSameRule={changeSameRule}
           onActiveType={changeActiveType}
+          onCopySteps={copyStepsTo}
           onInfer={() => void inferRule()}
           ruleGaps={scan?.ruleGaps ?? []}
           presets={presets}
