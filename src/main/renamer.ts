@@ -280,6 +280,11 @@ export class Renamer {
           'Rule',
         );
 
+    // Numbering steps need a per-rule cursor: the item's 0-based position
+    // among the items that rule has run on. Per-type rules count their own
+    // type only; a single rule shares one sequence across both types.
+    const counters = { files: 0, folders: 0, single: 0 };
+
     // A depth window bounds which levels may be renamed. Traversal is never
     // bounded: files deep inside a folder still need to be found when only a
     // shallow level is being renamed, and vice versa. The rule itself lives in
@@ -371,7 +376,10 @@ export class Renamer {
           // even when the user rewrites every other character.
           const ext = isDir ? '' : path.extname(entry.name);
           const stem = ext ? entry.name.slice(0, -ext.length) : entry.name;
-          newName = applyReplaceSteps(stem, rule.steps ?? []) + ext;
+          const counter = byType ? (isDir ? 'folders' : 'files') : 'single';
+          newName =
+            applyReplaceSteps(stem, rule.steps ?? [], { index: counters[counter] }) + ext;
+          counters[counter] += 1;
         }
 
         // Matched, but the rule produces no change: nothing to do.

@@ -14,6 +14,7 @@ import type {
   RuleType,
   SmartRuleRequest,
 } from './types';
+import { MAX_PADDING, MAX_START } from './replace.ts';
 
 /** One rule slot as stored: no transient editor state (problems, notes). */
 export interface SavedSlot {
@@ -105,6 +106,11 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 const asString = (value: unknown, max = MAX_PATH): string =>
   typeof value === 'string' ? value.slice(0, max) : '';
 
+const asInt = (value: unknown, min: number, max: number, fallback: number): number => {
+  const number = typeof value === 'number' && Number.isFinite(value) ? Math.trunc(value) : fallback;
+  return Math.min(max, Math.max(min, number));
+};
+
 function sanitizeExamples(raw: unknown): SmartRuleRequest[] {
   if (!Array.isArray(raw)) return [{ current: '', desired: '' }];
   const examples = raw
@@ -121,12 +127,24 @@ function sanitizeSteps(raw: unknown): ReplaceStep[] {
   if (!Array.isArray(raw)) return [];
   return raw
     .filter(isObject)
-    .map((step) => ({
-      find: asString(step.find, MAX_NAME * 4),
-      replace: asString(step.replace, MAX_NAME * 4),
-      regex: step.regex === true,
-      ...(step.disabled === true ? { disabled: true } : {}),
-    }))
+    .map((step): ReplaceStep => {
+      if (step.kind === 'number') {
+        return {
+          kind: 'number',
+          at: step.at === 'end' ? 'end' : 'start',
+          padding: asInt(step.padding, 1, MAX_PADDING, 2),
+          start: asInt(step.start, 0, MAX_START, 1),
+          separator: asString(step.separator, MAX_NAME),
+          ...(step.disabled === true ? { disabled: true } : {}),
+        };
+      }
+      return {
+        find: asString(step.find, MAX_NAME * 4),
+        replace: asString(step.replace, MAX_NAME * 4),
+        regex: step.regex === true,
+        ...(step.disabled === true ? { disabled: true } : {}),
+      };
+    })
     .slice(0, MAX_STEPS);
 }
 

@@ -3,7 +3,9 @@ import type {
   DepthMode,
   DepthSource,
   ItemScope,
+  NumberingStep,
   ReplaceStep,
+  ReplaceTextStep,
   RuleType,
   SmartRuleRequest,
   VerificationLevel,
@@ -11,12 +13,15 @@ import type {
 import type { Preset } from '../../../shared/settings';
 import { MAX_LEVEL } from '../../../shared/depth';
 import {
+  MAX_PADDING,
+  MAX_START,
   activeSteps,
   applyReplaceSteps,
   cleanSteps,
   describeStep,
   firstStepProblem,
   moveStep,
+  newNumberingStep,
 } from '../../../shared/replace';
 import {
   slotTypeFor,
@@ -174,9 +179,18 @@ export function Rail({
     });
   };
 
-  const setStep = (index: number, patch: Partial<ReplaceStep>) => {
+  /**
+   * Patches one step. Callers only send fields that belong to the step's kind,
+   * so merging keeps the discriminant and the shape valid.
+   */
+  const setStep = (
+    index: number,
+    patch: Partial<ReplaceTextStep> | Partial<NumberingStep>,
+  ) => {
     onSlot({
-      steps: slot.steps.map((step, i) => (i === index ? { ...step, ...patch } : step)),
+      steps: slot.steps.map((step, i) =>
+        i === index ? ({ ...step, ...patch } as ReplaceStep) : step,
+      ),
       stepsSource: 'typed',
       inferProblem: null,
     });
@@ -499,40 +513,112 @@ export function Rail({
                   >
                     ⠿
                   </span>
-                  <div className="step-line">
-                    <input
-                      className="field"
-                      value={step.find}
-                      disabled={busy}
-                      spellCheck={false}
-                      aria-label={`Step ${index + 1} find`}
-                      placeholder="Find"
-                      onChange={(event) => setStep(index, { find: event.target.value })}
-                    />
-                    <span className="arrow" aria-hidden="true">
-                      →
-                    </span>
-                    <input
-                      className="field"
-                      value={step.replace}
-                      disabled={busy}
-                      spellCheck={false}
-                      aria-label={`Step ${index + 1} replace`}
-                      placeholder="(remove)"
-                      onChange={(event) => setStep(index, { replace: event.target.value })}
-                    />
+                  <div className={step.kind === 'number' ? 'step-line step-number' : 'step-line'}>
+                    {step.kind === 'number' ? (
+                      <>
+                        <select
+                          className="field"
+                          value={step.at}
+                          disabled={busy}
+                          aria-label={`Step ${index + 1} position`}
+                          onChange={(event) =>
+                            setStep(index, {
+                              at: event.target.value === 'end' ? 'end' : 'start',
+                            })
+                          }
+                        >
+                          <option value="start">Start</option>
+                          <option value="end">End</option>
+                        </select>
+                        <label className="step-mini">
+                          digits
+                          <select
+                            className="field"
+                            value={step.padding}
+                            disabled={busy}
+                            aria-label={`Step ${index + 1} digits`}
+                            onChange={(event) =>
+                              setStep(index, { padding: Number(event.target.value) })
+                            }
+                          >
+                            {Array.from({ length: MAX_PADDING }, (_, n) => n + 1).map((n) => (
+                              <option key={n} value={n}>
+                                {n}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="step-mini">
+                          from
+                          <input
+                            className="field"
+                            type="number"
+                            min={0}
+                            max={MAX_START}
+                            value={step.start}
+                            disabled={busy}
+                            aria-label={`Step ${index + 1} start`}
+                            onChange={(event) => {
+                              const value = Number(event.target.value);
+                              if (Number.isFinite(value)) {
+                                setStep(index, {
+                                  start: Math.max(0, Math.min(MAX_START, Math.trunc(value))),
+                                });
+                              }
+                            }}
+                          />
+                        </label>
+                        <input
+                          className="field step-sep"
+                          value={step.separator}
+                          disabled={busy}
+                          spellCheck={false}
+                          aria-label={`Step ${index + 1} separator`}
+                          placeholder="separator"
+                          onChange={(event) =>
+                            setStep(index, { separator: event.target.value })
+                          }
+                        />
+                      </>
+                    ) : (
+                      <>
+                        <input
+                          className="field"
+                          value={step.find}
+                          disabled={busy}
+                          spellCheck={false}
+                          aria-label={`Step ${index + 1} find`}
+                          placeholder="Find"
+                          onChange={(event) => setStep(index, { find: event.target.value })}
+                        />
+                        <span className="arrow" aria-hidden="true">
+                          →
+                        </span>
+                        <input
+                          className="field"
+                          value={step.replace}
+                          disabled={busy}
+                          spellCheck={false}
+                          aria-label={`Step ${index + 1} replace`}
+                          placeholder="(remove)"
+                          onChange={(event) => setStep(index, { replace: event.target.value })}
+                        />
+                      </>
+                    )}
                   </div>
                   <div className="step-tools">
-                    <button
-                      type="button"
-                      className="chip"
-                      aria-pressed={step.regex}
-                      title="Treat Find as a regular expression; $1… are allowed in Replace"
-                      disabled={busy}
-                      onClick={() => setStep(index, { regex: !step.regex })}
-                    >
-                      .* regex
-                    </button>
+                    {step.kind !== 'number' && (
+                      <button
+                        type="button"
+                        className="chip"
+                        aria-pressed={step.regex}
+                        title="Treat Find as a regular expression; $1… are allowed in Replace"
+                        disabled={busy}
+                        onClick={() => setStep(index, { regex: !step.regex })}
+                      >
+                        .* regex
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="chip"
@@ -567,20 +653,37 @@ export function Rail({
               ))
             )}
 
-            <button
-              type="button"
-              className="add"
-              disabled={busy}
-              onClick={() =>
-                onSlot({
-                  steps: [...slot.steps, { find: '', replace: '', regex: false }],
-                  stepsSource: 'typed',
-                  inferProblem: null,
-                })
-              }
-            >
-              <PlusIcon /> Add step
-            </button>
+            <div className="step-add-row">
+              <button
+                type="button"
+                className="add"
+                disabled={busy}
+                onClick={() =>
+                  onSlot({
+                    steps: [...slot.steps, { find: '', replace: '', regex: false }],
+                    stepsSource: 'typed',
+                    inferProblem: null,
+                  })
+                }
+              >
+                <PlusIcon /> Add step
+              </button>
+              <button
+                type="button"
+                className="add"
+                disabled={busy}
+                title="Number the items in scan order"
+                onClick={() =>
+                  onSlot({
+                    steps: [...slot.steps, newNumberingStep()],
+                    stepsSource: 'typed',
+                    inferProblem: null,
+                  })
+                }
+              >
+                <PlusIcon /> Add numbering
+              </button>
+            </div>
 
             {stepProblem && (
               <p className="depth-note warn">
@@ -625,6 +728,11 @@ export function Rail({
                           <code className="hit">{current + ext}</code>
                           {ext && <small> · extension kept</small>}
                         </span>
+                        {stepsInUse.some((step) => step.kind === 'number') && (
+                          <span className="tester-note">
+                            Counters show the first item's number.
+                          </span>
+                        )}
                       </>
                     );
                   })()}

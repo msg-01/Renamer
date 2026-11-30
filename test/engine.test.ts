@@ -16,7 +16,16 @@ import {
   toSavedRule,
 } from '../src/renderer/src/lib/rules.ts';
 import { describeNameProblem } from '../src/shared/names.ts';
-import { activeSteps, applyReplaceSteps, firstStepProblem, moveStep } from '../src/shared/replace.ts';
+import {
+  activeSteps,
+  applyReplaceSteps,
+  cleanSteps,
+  describeStep,
+  firstStepProblem,
+  moveStep,
+  newNumberingStep,
+} from '../src/shared/replace.ts';
+import type { NumberingStep } from '../src/shared/types.ts';
 import { dominantDepth, withinDepth } from '../src/shared/depth.ts';
 
 const HASH_RULE = '^(?<base>.+)_[0-9a-f]{6}$';
@@ -779,6 +788,112 @@ async function main() {
   );
   check('the types still have separate rules', withCopy.sameRule, false);
 
+  console.log('\n17d. numbering steps count in scan order');
+  const counter = (patch: Partial<NumberingStep> = {}) => ({
+    ...newNumberingStep(),
+    ...patch,
+  });
+  check(
+    'the first item gets the start number',
+    applyReplaceSteps('photo', [counter()], { index: 0 }),
+    '01 - photo',
+  );
+  check(
+    'the next item increments',
+    applyReplaceSteps('photo', [counter()], { index: 1 }),
+    '02 - photo',
+  );
+  check(
+    'padding is a minimum, not a cut',
+    applyReplaceSteps('photo', [counter({ start: 99 })], { index: 1 }),
+    '100 - photo',
+  );
+  check(
+    'the counter can go at the end',
+    applyReplaceSteps(
+      'photo',
+      [counter({ at: 'end', separator: '_', padding: 1, start: 3 })],
+      { index: 0 },
+    ),
+    'photo_3',
+  );
+  check(
+    'the start can be zero',
+    applyReplaceSteps('photo', [counter({ start: 0 })], { index: 0 }),
+    '00 - photo',
+  );
+  check(
+    'a paused counter does nothing',
+    applyReplaceSteps('photo', [counter({ disabled: true })], { index: 0 }),
+    'photo',
+  );
+  check('a counter needs no find text', firstStepProblem([counter()]), null);
+  check('a counter survives cleanSteps', cleanSteps([counter()]).length, 1);
+  check('the summary describes a prefix', describeStep(counter()), '01 - name');
+  check(
+    'the summary describes a suffix',
+    describeStep(counter({ at: 'end', separator: '_' })),
+    'name_01',
+  );
+  check(
+    'counters and text steps run in order',
+    applyReplaceSteps(
+      'photo_1',
+      [counter({ separator: ' ' }), { find: '_', replace: '-', regex: false }],
+      { index: 4 },
+    ),
+    '05 photo-1',
+  );
+
+  const numberDir = await makeSandbox('numbering');
+  const numbered = await Renamer.scan(numberDir, {
+    rules: { files: { kind: 'replace', steps: [counter()] } },
+    scope: 'files',
+  });
+  const numberedFiles = numbered.filter((item) => item.status === 'PENDING');
+  check('every file becomes a target', numberedFiles.length, 4);
+  check(
+    'each target carries a counter',
+    numberedFiles.every((item) => /^\d{2} - /.test(item.newName)),
+    true,
+  );
+  check(
+    'the counters are a contiguous run',
+    numberedFiles.map((item) => Number(item.newName.slice(0, 2))).sort((a, b) => a - b),
+    [1, 2, 3, 4],
+  );
+  check(
+    'the stem and extension are kept',
+    numberedFiles.every(
+      (item) => item.newName.replace(/^\d{2} - /, '') === item.oldName,
+    ),
+    true,
+  );
+
+  const splitNumbered = await Renamer.scan(numberDir, {
+    rules: {
+      files: { kind: 'replace', steps: [counter()] },
+      folders: { kind: 'replace', steps: [counter({ start: 10 })] },
+    },
+    scope: 'both',
+  });
+  check(
+    'files count from their own start',
+    splitNumbered
+      .filter((item) => item.type === 'file')
+      .map((item) => Number(item.newName.slice(0, 2)))
+      .sort((a, b) => a - b),
+    [1, 2, 3, 4],
+  );
+  check(
+    'folders count from theirs',
+    splitNumbered
+      .filter((item) => item.type === 'directory')
+      .map((item) => Number(item.newName.slice(0, 2)))
+      .sort((a, b) => a - b),
+    [10, 11, 12, 13, 14, 15, 16],
+  );
+
   const hashInfer = Renamer.inferRule(
     [{ current: 'Chapter 1_bb5ec6', desired: 'Chapter 1' }],
     'pattern',
@@ -1028,6 +1143,51 @@ async function main() {
       lastSession: { ...storedDoc.lastSession, depthSource: 'psychic' },
     }).lastSession?.depthSource,
     'manual',
+  );
+
+  const numberedDoc = sanitizeSettings({
+    version: 1,
+    lastSession: {
+      rootPath: 'C:\\Library',
+      scope: 'files',
+      depthLevel: 1,
+      depthMode: 'from',
+      rule: {
+        files: {
+          mode: 'replace',
+          pattern: '',
+          patternSource: 'default',
+          examples: [{ current: '', desired: '' }],
+          steps: [
+            { kind: 'number', at: 'end', padding: 99, start: -5, separator: '_' },
+            { find: 'a', replace: 'b', regex: false },
+          ],
+          stepsSource: 'typed',
+        },
+        folders: {
+          mode: 'smart',
+          pattern: '',
+          patternSource: 'default',
+          examples: [],
+          steps: [],
+          stepsSource: 'typed',
+        },
+        sameRule: false,
+        active: 'files',
+      },
+    },
+    recentFolders: [],
+    presets: [],
+  });
+  check(
+    'a numbering step survives a save',
+    numberedDoc.lastSession?.rule.files.steps[0],
+    { kind: 'number', at: 'end', padding: 6, start: 0, separator: '_' },
+  );
+  check(
+    'a text step beside it still parses',
+    numberedDoc.lastSession?.rule.files.steps[1],
+    { find: 'a', replace: 'b', regex: false },
   );
 
   const junkSession = sanitizeSettings({

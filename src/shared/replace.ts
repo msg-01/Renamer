@@ -11,14 +11,32 @@
  * - a regex step must not match the empty string (that would insert text
  *   between every character).
  */
-import type { ReplaceStep } from './types';
+import type { NumberingStep, ReplaceStep } from './types';
+
+/** Counter settings the editor and sanitizer share. */
+export const MAX_PADDING = 6;
+export const MAX_START = 999999;
+
+/** What a freshly added numbering step does: `01 - name`. */
+export function newNumberingStep(): NumberingStep {
+  return { kind: 'number', at: 'start', padding: 2, start: 1, separator: ' - ' };
+}
+
+/** Keeps a counter readable even if a hand-edited settings file is wild. */
+export function numberValue(step: NumberingStep, index: number): string {
+  const padding = Math.min(MAX_PADDING, Math.max(1, Math.trunc(step.padding) || 1));
+  const start = Math.min(MAX_START, Math.max(0, Math.trunc(step.start) || 0));
+  return String(start + Math.max(0, Math.trunc(index))).padStart(padding, '0');
+}
 
 /**
  * Steps the editor left blank are not a rule. A row with find text is kept
  * even when its replacement is empty: deleting text is the common case.
  */
 export function cleanSteps(steps: readonly ReplaceStep[]): ReplaceStep[] {
-  return steps.filter((step) => step.find !== '' || step.replace !== '');
+  return steps.filter(
+    (step) => step.kind === 'number' || step.find !== '' || step.replace !== '',
+  );
 }
 
 /**
@@ -42,6 +60,8 @@ export function moveStep(
 
 /** Why this step cannot run, or null when it can. */
 export function describeStepProblem(step: ReplaceStep): string | null {
+  if (step.kind === 'number') return null;
+
   if (!step.find) return 'Find text is empty';
 
   if (!step.regex) return null;
@@ -82,12 +102,27 @@ export function activeSteps(steps: readonly ReplaceStep[]): ReplaceStep[] {
 /**
  * Runs every step in order. The caller validates first; a blank find is
  * skipped here so a half-typed editor can never loop.
+ *
+ * `index` is the item's 0-based position among the items this rule runs on.
+ * It only matters to numbering steps; every other step is per-name.
  */
-export function applyReplaceSteps(name: string, steps: readonly ReplaceStep[]): string {
+export function applyReplaceSteps(
+  name: string,
+  steps: readonly ReplaceStep[],
+  context: { index?: number } = {},
+): string {
+  const index = context.index ?? 0;
   let out = name;
 
   for (const step of steps) {
     if (step.disabled) continue;
+
+    if (step.kind === 'number') {
+      const value = numberValue(step, index);
+      out = step.at === 'end' ? out + step.separator + value : value + step.separator + out;
+      continue;
+    }
+
     if (!step.find) continue;
 
     if (step.regex) {
@@ -103,6 +138,12 @@ export function applyReplaceSteps(name: string, steps: readonly ReplaceStep[]): 
 
 /** A short, human-readable description of a step, for summaries. */
 export function describeStep(step: ReplaceStep): string {
+  if (step.kind === 'number') {
+    const value = numberValue(step, 0);
+    return step.at === 'end'
+      ? `name${step.separator}${value}`
+      : `${value}${step.separator}name`;
+  }
   const find = step.regex ? `/${step.find}/` : step.find;
   const replace = step.replace === '' ? '(remove)' : step.replace;
   return `${find} → ${replace}`;

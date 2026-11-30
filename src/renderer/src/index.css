@@ -713,6 +713,33 @@ header {
   gap: 6px;
   margin-top: 5px;
 }
+.step-add-row {
+  display: flex;
+  gap: 14px;
+}
+.step-line.step-number {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 5px;
+}
+.step-line.step-number .field {
+  width: auto;
+}
+.step-mini {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 9.5px;
+  color: var(--muted);
+}
+.step-mini select,
+.step-mini input {
+  width: auto;
+}
+.step-sep {
+  flex: 1 1 60px;
+  min-width: 50px;
+}
 .step-n {
   margin-left: auto;
   font-size: 10px;
@@ -2301,4 +2328,10 @@ tr:hover .reveal,
   color: var(--muted);
   font-family: var(--ui, inherit);
   flex: none;
+}
+.tester-note {
+  display: block;
+  margin-top: 3px;
+  font-size: 10px;
+  color: var(--muted);
 }

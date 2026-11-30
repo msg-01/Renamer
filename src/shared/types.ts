@@ -66,8 +66,9 @@ export interface SmartRuleRequest {
   desired: string;
 }
 
-/** One find → replace step. */
-export interface ReplaceStep {
+/** One find → replace step. `kind` is absent on rules saved before kinds existed. */
+export interface ReplaceTextStep {
+  kind?: 'replace';
   find: string;
   /** Empty means "remove the match". `$1`… are honoured when `regex` is true. */
   replace: string;
@@ -76,6 +77,28 @@ export interface ReplaceStep {
   /** A disabled step stays in the editor but does not run. */
   disabled?: boolean;
 }
+
+/**
+ * Inserts the item's position in scan order as a zero-padded counter.
+ *
+ * Numbering is the one step that needs more than the name: the engine passes
+ * the item's 0-based position among the items the rule runs on.
+ */
+export interface NumberingStep {
+  kind: 'number';
+  /** Put the counter before or after the name. */
+  at: 'start' | 'end';
+  /** Digits; numbers are zero-padded to this width. */
+  padding: number;
+  /** The number given to the first item in scan order. */
+  start: number;
+  /** Text between the counter and the name. */
+  separator: string;
+  /** A disabled step stays in the editor but does not run. */
+  disabled?: boolean;
+}
+
+export type ReplaceStep = ReplaceTextStep | NumberingStep;
 
 /**
  * A rule the engine can run.

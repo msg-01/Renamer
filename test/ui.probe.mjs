@@ -1189,6 +1189,152 @@ async function main() {
     'page_ → pg-',
   );
 
+  console.log('\n=== a numbering step counts in scan order ===');
+
+  const addNumbering = `[...document.querySelectorAll('.rail .add')].find((b) => b.textContent.includes('Add numbering'))`;
+  check(
+    'the rail offers a numbering step',
+    await evaluate(cdp, `Boolean(${addNumbering})`),
+    true,
+  );
+  await evaluate(cdp, `${addNumbering}?.click()`);
+  await sleep(250);
+  check(
+    'adding one creates a second step',
+    await evaluate(cdp, `document.querySelectorAll('.step-edit').length`),
+    2,
+  );
+  check(
+    'the counter goes before the name by default',
+    await evaluate(cdp, `document.querySelector('select[aria-label="Step 2 position"]')?.value`),
+    'start',
+  );
+  check(
+    'with two digits',
+    await evaluate(cdp, `document.querySelector('select[aria-label="Step 2 digits"]')?.value`),
+    '2',
+  );
+  check(
+    'starting at one',
+    await evaluate(cdp, `document.querySelector('input[aria-label="Step 2 start"]')?.value`),
+    '1',
+  );
+  check(
+    'and a separator that keeps the name readable',
+    await evaluate(cdp, `document.querySelector('input[aria-label="Step 2 separator"]')?.value`),
+    ' - ',
+  );
+
+  await evaluate(cdp, clickRescan);
+
+  const numberedAfter = (name) =>
+    `[...document.querySelectorAll('table tbody tr')].find((row) => row.querySelector('.old')?.textContent === ${JSON.stringify(name)})?.querySelector('.new')?.textContent ?? null`;
+
+  check(
+    'the preview numbers the page_ targets',
+    await waitFor(
+      cdp,
+      `(() => {
+        const a = ${numberedAfter('page_01_a1b2c3.png')};
+        const b = ${numberedAfter('page_02_d4e5f6.png')};
+        return a !== null && a.endsWith(' - pg-01_a1b2c3.png')
+          && b !== null && b.endsWith(' - pg-02_d4e5f6.png');
+      })()`,
+      200,
+    ),
+    true,
+  );
+  check(
+    'their counters are consecutive in scan order',
+    await evaluate(
+      cdp,
+      `(() => {
+        const a = ${numberedAfter('page_01_a1b2c3.png')};
+        const b = ${numberedAfter('page_02_d4e5f6.png')};
+        return Number(b.slice(0, 2)) - Number(a.slice(0, 2));
+      })()`,
+    ),
+    1,
+  );
+
+  await evaluate(
+    cdp,
+    `(() => {
+      const select = document.querySelector('select[aria-label="Step 2 digits"]');
+      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+      setter.call(select, '3');
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    })()`,
+  );
+  await evaluate(cdp, clickRescan);
+  check(
+    'a wider padding shows in the preview',
+    await waitFor(
+      cdp,
+      `(() => {
+        const a = ${numberedAfter('page_01_a1b2c3.png')};
+        return a !== null && a.slice(3) === ' - pg-01_a1b2c3.png' && Number(a.slice(0, 3)) >= 1;
+      })()`,
+      200,
+    ),
+    true,
+  );
+  check(
+    'the summary describes the counter',
+    await evaluate(
+      cdp,
+      `[...document.querySelectorAll('.step-summary li code')].map((c) => c.textContent)`,
+    ),
+    ['page_ → pg-', '001 - name'],
+  );
+  check(
+    'the tester can try a numbered name',
+    await evaluate(
+      cdp,
+      `(() => {
+        const input = document.querySelector('input[aria-label="Sample name"]');
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(input, 'page_09_a1b2c3.png');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        return true;
+      })()`,
+    ),
+    true,
+  );
+  await sleep(200);
+  check(
+    'and shows the counter in the final name',
+    await evaluate(cdp, `document.querySelector('.tester-final code')?.textContent`),
+    '001 - pg-09_a1b2c3.png',
+  );
+  check(
+    'the note explains which number it shows',
+    await evaluate(cdp, `document.querySelector('.tester-note')?.textContent?.trim()`),
+    "Counters show the first item's number.",
+  );
+
+  // Put the rule back to the single step the later sections expect.
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.step-edit button')].find((b) => b.getAttribute('aria-label')?.startsWith('Remove step 2'))?.click()`,
+  );
+  await evaluate(cdp, clickRescan);
+  check(
+    'removing the counter restores the rule',
+    await waitFor(
+      cdp,
+      `[...document.querySelectorAll('table tbody tr .new')].some((c) => c.textContent === 'pg-01_a1b2c3.png')`,
+      200,
+    ),
+    true,
+  );
+  check(
+    'and the step count is back to one',
+    await evaluate(cdp, `document.querySelectorAll('.step-edit').length`),
+    1,
+  );
+
   console.log('\n=== the live step tester ===');
 
   const setSample = (value) => `(() => {
