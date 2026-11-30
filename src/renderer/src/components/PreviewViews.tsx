@@ -19,6 +19,27 @@ import { diffName } from '../lib/format';
 
 export type ViewMode = 'list' | 'tree' | 'diff' | 'paths';
 
+/**
+ * Jump-to-folder: reveals the item in Explorer, which opens its containing
+ * folder and selects it. Stop-propagation keeps the row's select toggle off.
+ */
+function RevealButton({ path, name }: { path: string; name: string }) {
+  return (
+    <button
+      type="button"
+      className="reveal"
+      title="Show in Explorer"
+      aria-label={`Show ${name} in Explorer`}
+      onClick={(event) => {
+        event.stopPropagation();
+        void window.renamer.revealPath(path);
+      }}
+    >
+      <FolderIcon />
+    </button>
+  );
+}
+
 export const VIEW_NOTES: Record<ViewMode, string> = {
   list: 'One row per item · sorted deepest first',
   tree: 'Expand a folder to see what its rename does to everything under it',
@@ -273,6 +294,7 @@ export function PreviewViews({
                       </div>
                       <div className="tmeta">
                         {partial && <span className="tcount part">{partial}</span>}
+                        <RevealButton path={item.oldPath} name={item.oldName} />
                       </div>
                     </>
                   ) : item && (plan.blocked.has(item.oldPath) || (inline && !item.matched)) ? (
@@ -283,6 +305,7 @@ export function PreviewViews({
                       </div>
                       <div className="tmeta">
                         <span className="ctxlabel">{ctxLabel}</span>
+                        <RevealButton path={item.oldPath} name={item.oldName} />
                       </div>
                     </>
                   ) : (
@@ -291,6 +314,7 @@ export function PreviewViews({
                       <div />
                       <div className="tmeta">
                         <span className="ctxlabel">{ctxLabel}</span>
+                        <RevealButton path={node.key} name={node.name} />
                       </div>
                     </>
                   )}
@@ -360,11 +384,14 @@ export function PreviewViews({
                     )}
                   </td>
                   <td>
-                    <Status
+                    <span className="state-cell">
+                      <Status
                     item={item}
                     selected={selected}
                     blocked={plan.blocked.has(item.oldPath)}
                   />
+                      <RevealButton path={item.oldPath} name={item.oldName} />
+                    </span>
                   </td>
                 </tr>
               );
@@ -419,11 +446,14 @@ export function PreviewViews({
                 </div>
               </div>
               <div style={{ textAlign: 'right', paddingRight: 2 }}>
-                <Status
+                <span className="state-cell">
+                  <Status
                     item={item}
                     selected={selected}
                     blocked={plan.blocked.has(item.oldPath)}
                   />
+                  <RevealButton path={item.oldPath} name={item.oldName} />
+                </span>
               </div>
             </div>
           );
@@ -499,11 +529,14 @@ export function PreviewViews({
               </div>
             </div>
             <div style={{ textAlign: 'right', paddingRight: 2 }}>
-              <Status
+              <span className="state-cell">
+                <Status
                     item={item}
                     selected={selected}
                     blocked={plan.blocked.has(item.oldPath)}
                   />
+                <RevealButton path={item.oldPath} name={item.oldName} />
+              </span>
             </div>
           </div>
         );

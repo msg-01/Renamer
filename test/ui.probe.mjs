@@ -1226,6 +1226,52 @@ async function main() {
     1,
   );
 
+  console.log('\n=== jump-to-folder ===');
+
+  const selectedBefore = await evaluate(
+    cdp,
+    `document.querySelectorAll('table tbody tr[data-sel="true"], .trow[data-sel="true"]').length`,
+  );
+  check(
+    'every list row offers a reveal button',
+    await evaluate(
+      cdp,
+      `document.querySelectorAll('table tbody tr').length > 0
+        && [...document.querySelectorAll('table tbody tr')].every((r) => r.querySelector('button.reveal'))`,
+    ),
+    true,
+  );
+  await evaluate(cdp, `document.querySelector('table tbody tr button.reveal')?.click()`);
+  await sleep(400);
+  check(
+    'clicking reveal does not select the row',
+    await evaluate(
+      cdp,
+      `document.querySelectorAll('table tbody tr[data-sel="true"], .trow[data-sel="true"]').length`,
+    ),
+    selectedBefore,
+  );
+
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.views button')].find((b) => b.textContent.trim() === 'Tree')?.click()`,
+  );
+  await sleep(300);
+  check(
+    'every tree row offers a reveal button too',
+    await evaluate(
+      cdp,
+      `document.querySelectorAll('.trow').length > 0
+        && [...document.querySelectorAll('.trow')].every((r) => r.querySelector('button.reveal'))`,
+    ),
+    true,
+  );
+  check(
+    'the button says what it does',
+    await evaluate(cdp, `document.querySelector('button.reveal')?.getAttribute('title')`),
+    'Show in Explorer',
+  );
+
   console.log('\n=== the screenshot failure, through the interface ===');
 
   await evaluate(
