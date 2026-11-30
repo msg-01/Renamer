@@ -2154,3 +2154,60 @@ tbody tr:hover .arrow-cell {
 .preset-list .chip {
   align-self: center;
 }
+
+/* ---------------- live step tester ---------------- */
+
+.step-tester {
+  margin-top: 8px;
+}
+.tester-result {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 6px 0 0;
+  padding: 7px 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--sunk);
+}
+.tester-step {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  font-family: var(--mono);
+  font-size: 10px;
+  min-width: 0;
+}
+.tester-step code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.tester-step code.hit {
+  color: var(--ink);
+}
+.tester-step .arrow {
+  color: var(--muted);
+  flex: none;
+}
+.tester-final {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  margin-top: 2px;
+}
+.tester-final code {
+  font-weight: 600;
+  color: var(--ok);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tester-final small {
+  color: var(--muted);
+  font-family: var(--ui, inherit);
+  flex: none;
+}

@@ -10,7 +10,7 @@ import type {
 } from '../../../shared/types';
 import type { Preset } from '../../../shared/settings';
 import { MAX_LEVEL } from '../../../shared/depth';
-import { cleanSteps, describeStep, firstStepProblem } from '../../../shared/replace';
+import { applyReplaceSteps, cleanSteps, describeStep, firstStepProblem } from '../../../shared/replace';
 import {
   slotTypeFor,
   type RuleSlot,
@@ -147,6 +147,7 @@ export function Rail({
   const slotType = slotTypeFor(scope, rule);
   const slot = rule[slotType];
   const [presetName, setPresetName] = useState('');
+  const [sampleName, setSampleName] = useState('');
 
   const setExample = (index: number, patch: Partial<SmartRuleRequest>) => {
     onSlot({
@@ -485,6 +486,50 @@ export function Rail({
                 Step {stepProblem.index}: {stepProblem.message}.
               </p>
             )}
+
+            <div className="step-tester">
+              <input
+                className="field"
+                value={sampleName}
+                disabled={busy}
+                spellCheck={false}
+                aria-label="Sample name"
+                placeholder="Try a name, e.g. Chapter 3_def456"
+                onChange={(event) => setSampleName(event.target.value)}
+              />
+              {sampleName.trim() !== '' && (
+                <p className="tester-result" aria-live="polite">
+                  {(() => {
+                    const stem = sampleName.replace(/\.[^.]+$/, '');
+                    const ext = sampleName.slice(stem.length);
+                    let current = stem;
+                    return (
+                      <>
+                        {stepsInUse.map((step, index) => {
+                          const next = applyReplaceSteps(current, [step]);
+                          const changed = next !== current;
+                          const line = (
+                            <span className="tester-step" key={index}>
+                              <code>{current}</code>
+                              <span className="arrow" aria-hidden="true">
+                                →
+                              </span>
+                              <code className={changed ? 'hit' : undefined}>{next}</code>
+                            </span>
+                          );
+                          current = next;
+                          return line;
+                        })}
+                        <span className="tester-final">
+                          <code className="hit">{current + ext}</code>
+                          {ext && <small> · extension kept</small>}
+                        </span>
+                      </>
+                    );
+                  })()}
+                </p>
+              )}
+            </div>
           </>
         )}
 

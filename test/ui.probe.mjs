@@ -1125,6 +1125,54 @@ async function main() {
   );
   await shot(cdp, 'app-rail-replace.png');
 
+  console.log('\n=== the live step tester ===');
+
+  const setSample = (value) => `(() => {
+    const input = document.querySelector('input[aria-label="Sample name"]');
+    if (!input) return false;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    setter.call(input, ${JSON.stringify(value)});
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  })()`;
+
+  check(
+    'the tester offers a sample field',
+    await evaluate(cdp, `Boolean(document.querySelector('input[aria-label="Sample name"]'))`),
+    true,
+  );
+  await evaluate(cdp, setSample('page_01_a1b2c3.png'));
+  await sleep(250);
+  check(
+    'the step shows its transformation',
+    await evaluate(cdp, `document.querySelectorAll('.tester-step').length`),
+    1,
+  );
+  check(
+    'the final name is right',
+    await evaluate(cdp, `document.querySelector('.tester-final code')?.textContent ?? null`),
+    'pg-01_a1b2c3.png',
+  );
+  check(
+    'the extension is annotated as kept',
+    await evaluate(cdp, `document.querySelector('.tester-final small')?.textContent ?? ''`),
+    ' · extension kept',
+  );
+  await evaluate(cdp, setSample('nothing-matches'));
+  await sleep(250);
+  check(
+    'a name no step touches still shows its fate',
+    await evaluate(cdp, `document.querySelector('.tester-final code')?.textContent ?? null`),
+    'nothing-matches',
+  );
+  await evaluate(cdp, setSample(''));
+  await sleep(200);
+  check(
+    'an empty sample shows nothing',
+    await evaluate(cdp, `Boolean(document.querySelector('.tester-result'))`),
+    false,
+  );
+
   console.log('\n=== the screenshot failure, through the interface ===');
 
   await evaluate(
