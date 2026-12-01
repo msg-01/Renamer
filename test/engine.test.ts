@@ -16,6 +16,7 @@ import {
   toSavedRule,
 } from '../src/renderer/src/lib/rules.ts';
 import { describeNameProblem } from '../src/shared/names.ts';
+import { etaLabel } from '../src/renderer/src/lib/format.ts';
 import {
   activeSteps,
   applyReplaceSteps,
@@ -1824,6 +1825,27 @@ async function main() {
     neverCancelled = false;
   }
   check('a flag that never fires changes nothing', neverCancelled, true);
+
+  console.log('\n22. the run ETA only speaks when it has evidence');
+  // 10 items, half done, one second of history: rate 5/s, 5 left -> ~1s.
+  check(
+    'a steady rate produces a rounded estimate',
+    etaLabel({ done: 5, total: 10 }, 0, 1000),
+    ' · ~1s left',
+  );
+  check(
+    'minutes are formatted when they appear',
+    etaLabel({ done: 5, total: 305 }, 0, 1000),
+    ' · ~1m 00s left',
+  );
+  check('too few items is silence', etaLabel({ done: 2, total: 10 }, 0, 10_000), '');
+  check('too little history is silence', etaLabel({ done: 5, total: 10 }, 500, 1000), '');
+  check('the last item is silence', etaLabel({ done: 10, total: 10 }, 0, 1000), '');
+  check(
+    'a sub-second remainder is silence, not 0s',
+    etaLabel({ done: 9, total: 10 }, 0, 1000),
+    '',
+  );
 
   console.log(`\n${failures === 0 ? 'ALL TESTS PASSED' : `${failures} TEST(S) FAILED`}`);
   process.exit(failures === 0 ? 0 : 1);

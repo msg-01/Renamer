@@ -47,3 +47,29 @@ export function diffName(before: string, after: string): {
     keptAfter: after.slice(after.length - suffix),
   };
 }
+
+/**
+ * A rate-based ETA for a run in flight, from its progress and start time.
+ * Shown only once there is enough history to be honest - three items and a
+ * second of evidence - because an estimate from one item is a guess dressed
+ * up as a fact. Verification passes (deep MD5) are non-uniform per item, so
+ * the number is a guide, not a promise; hence the "~".
+ *
+ * `now` is injectable so tests can pin the clock.
+ */
+export function etaLabel(
+  progress: { done: number; total: number },
+  startedAt: number,
+  now: number = performance.now(),
+): string {
+  if (progress.done < 3 || progress.done >= progress.total) return '';
+  const elapsed = (now - startedAt) / 1000;
+  if (elapsed < 1) return '';
+  const remaining = Math.round(((progress.total - progress.done) * elapsed) / progress.done);
+  if (remaining < 1) return '';
+  const text =
+    remaining < 60
+      ? `${remaining}s`
+      : `${Math.floor(remaining / 60)}m ${String(remaining % 60).padStart(2, '0')}s`;
+  return ` · ~${text} left`;
+}

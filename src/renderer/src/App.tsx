@@ -40,7 +40,7 @@ import {
   type StatusChip,
   type TreeNode,
 } from './lib/preview';
-import { count } from './lib/format';
+import { count, etaLabel } from './lib/format';
 import {
   copyStepsToSlot,
   fromSavedRule,
@@ -84,6 +84,8 @@ export default function App() {
   const [tab, setTab] = useState<'workspace' | 'history'>('workspace');
   const [busy, setBusy] = useState<Busy>(null);
   const [progress, setProgress] = useState<ApplyProgress | null>(null);
+  /** When the current run's progress began, for the ETA. */
+  const progressStart = useRef(0);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [runs, setRuns] = useState<RunInfo[]>([]);
   const [runsLoading, setRunsLoading] = useState(false);
@@ -836,6 +838,7 @@ export default function App() {
     setBusy('apply');
     setNotice(null);
     setProgress({ done: 0, total: activeSelection.length, current: '' });
+    progressStart.current = performance.now();
     try {
       const result: RenameResult = await window.renamer.apply({
         rootPath: scan.rootPath,
@@ -1307,6 +1310,7 @@ export default function App() {
                       </span>
                       <span>
                         {count(progress.done)} / {count(progress.total)}
+                        {etaLabel(progress, progressStart.current)}
                       </span>
                     </div>
                     <div
