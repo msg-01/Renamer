@@ -23,6 +23,7 @@ import {
   applyReplaceSteps,
   cleanSteps,
   describeStep,
+  describeStepProblem,
   firstStepProblem,
   moveStep,
   newCaseStep,
@@ -962,7 +963,15 @@ export function Rail({
                     return (
                       <>
                         {stepsInUse.map((step, index) => {
-                          const next = applyReplaceSteps(current, [step]);
+                          // A half-typed regex must never reach the engine
+                          // from a render. The scan blocks it; the tester
+                          // shows that instead of throwing.
+                          const problem = describeStepProblem(step);
+                          const next = problem
+                            ? current
+                            : applyReplaceSteps(current, [step], {
+                                directory: slotType === 'folders',
+                              });
                           const changed = next !== current;
                           const line = (
                             <span className="tester-step" key={index}>
@@ -971,6 +980,7 @@ export function Rail({
                                 →
                               </span>
                               <code className={changed ? 'hit' : undefined}>{next}</code>
+                              {problem && <small className="tester-note"> · cannot run</small>}
                             </span>
                           );
                           current = next;

@@ -1727,6 +1727,67 @@ async function main() {
     true,
   );
 
+  console.log('\n=== a half-typed regex cannot crash the editor ===');
+
+  const stepOneRegexChip = `[...document.querySelectorAll('.step-edit')][0]?.querySelector('.step-tools .chip')`;
+  check(
+    'the text step offers a regex toggle',
+    await evaluate(cdp, `Boolean(${stepOneRegexChip})`),
+    true,
+  );
+  await evaluate(cdp, `${stepOneRegexChip}?.click()`);
+  await sleep(150);
+  check(
+    'turning it on marks the step as regex',
+    await evaluate(cdp, `${stepOneRegexChip}?.getAttribute('aria-pressed')`),
+    'true',
+  );
+  await evaluate(cdp, setStepField(1, 'find', '('));
+  await sleep(300);
+  check(
+    'an unfinished regex leaves the editor standing',
+    await evaluate(cdp, `document.querySelectorAll('.step-edit').length`),
+    1,
+  );
+  check(
+    'and is reported as a step problem',
+    await evaluate(
+      cdp,
+      `[...document.querySelectorAll('.rail .depth-note.warn')].some((p) => p.textContent.includes('Invalid regex'))`,
+    ),
+    true,
+  );
+  check(
+    'the tester marks the step instead of throwing',
+    await evaluate(
+      cdp,
+      `Boolean(document.querySelector('.tester-step .tester-note')?.textContent.includes('cannot run'))`,
+    ),
+    true,
+  );
+  check(
+    'and leaves the name untouched',
+    await evaluate(cdp, `document.querySelector('.tester-final code')?.textContent`),
+    'page_09_a1b2c3.png',
+  );
+  await evaluate(cdp, setStepField(1, 'find', 'page_'));
+  await sleep(150);
+  await evaluate(cdp, `${stepOneRegexChip}?.click()`);
+  await sleep(250);
+  check(
+    'fixing the find clears the warning',
+    await evaluate(
+      cdp,
+      `[...document.querySelectorAll('.rail .depth-note.warn')].some((p) => p.textContent.includes('Invalid regex'))`,
+    ),
+    false,
+  );
+  check(
+    'and the tester runs the rule again',
+    await evaluate(cdp, `document.querySelector('.tester-final code')?.textContent`),
+    'pg-09_a1b2c3.png',
+  );
+
   console.log('\n=== the live step tester ===');
 
   const setSample = (value) => `(() => {

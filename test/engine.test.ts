@@ -962,6 +962,12 @@ async function main() {
     applyReplaceSteps('chapter', [cased({ regex: true })]),
     'chapter',
   );
+  check(
+    'a blank regex case step is not a rule at all',
+    cleanSteps([cased({ regex: true })]).length,
+    0,
+  );
+  check('a blank literal case step still is', cleanSteps([cased({ regex: false })]).length, 1);
   check('a case step survives cleanSteps', cleanSteps([cased()]).length, 1);
   check('the summary describes the whole name', describeStep(cased()), 'Title the whole name');
   check(

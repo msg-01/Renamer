@@ -15,7 +15,13 @@ import type {
   TypeRules,
 } from '../shared/types';
 import { checkBatch, describeNameProblem } from '../shared/names.ts';
-import { applyReplaceSteps, cleanSteps, firstStepProblem, runStemSteps } from '../shared/replace.ts';
+import {
+  applyReplaceSteps,
+  cleanSteps,
+  firstStepProblem,
+  runStemSteps,
+  splitExtension,
+} from '../shared/replace.ts';
 
 /** Folders we never enter or rename. */
 const SKIP_NAMES = new Set(['$RECYCLE.BIN', 'System Volume Information', '_rename_logs']);
@@ -32,12 +38,6 @@ interface PatternHit {
 interface Affix {
   prefix: string;
   suffix: string;
-}
-
-/** Splits `photo.jpg` into `{ stem: 'photo', ext: '.jpg' }`. */
-function splitExt(name: string): { stem: string; ext: string } {
-  const ext = path.extname(name);
-  return ext ? { stem: name.slice(0, -ext.length), ext } : { stem: name, ext: '' };
 }
 
 function escapeRegex(s: string): string {
@@ -478,7 +478,7 @@ export class Renamer {
     }
 
     if (isFile) {
-      const { stem, ext } = splitExt(name);
+      const { stem, ext } = splitExtension(name);
       if (ext) {
         const m = regex.exec(stem);
         if (m?.groups?.base) {
@@ -502,8 +502,8 @@ export class Renamer {
     const { current, desired } = request;
     if (!current || !desired) return null;
 
-    const currentStem = splitExt(current).stem;
-    const desiredStem = splitExt(desired).stem;
+    const currentStem = splitExtension(current).stem;
+    const desiredStem = splitExtension(desired).stem;
 
     if (!currentStem || !desiredStem) return null;
     if (currentStem === desiredStem) return null;
@@ -536,8 +536,8 @@ export class Renamer {
     if (valid.length === 1) return this.generateSmartRule(valid[0]);
 
     const pairs = valid.map((e) => ({
-      current: splitExt(e.current).stem,
-      desired: splitExt(e.desired).stem,
+      current: splitExtension(e.current).stem,
+      desired: splitExtension(e.desired).stem,
     }));
 
     if (pairs.some((p) => !p.current || !p.desired)) return null;
@@ -667,8 +667,8 @@ export class Renamer {
 
   /** True when the desired name is a contiguous piece of the current name. */
   private static isAffixOnly(example: SmartRuleRequest): boolean {
-    const current = splitExt(example.current.trim()).stem;
-    const desired = splitExt(example.desired.trim()).stem;
+    const current = splitExtension(example.current.trim()).stem;
+    const desired = splitExtension(example.desired.trim()).stem;
     return !!current && !!desired && current.includes(desired);
   }
 
@@ -684,8 +684,8 @@ export class Renamer {
     const pairs = examples
       .filter((example) => example?.current?.trim() && example?.desired?.trim())
       .map((example) => ({
-        current: splitExt(example.current.trim()).stem,
-        desired: splitExt(example.desired.trim()).stem,
+        current: splitExtension(example.current.trim()).stem,
+        desired: splitExtension(example.desired.trim()).stem,
       }));
 
     if (pairs.length < 2) return null;

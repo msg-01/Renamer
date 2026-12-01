@@ -84,15 +84,16 @@ export function numberValue(step: NumberingStep, index: number): string {
 /**
  * Steps the editor left blank are not a rule. A row with find text is kept
  * even when its replacement is empty: deleting text is the common case.
- * Counters, case and whitespace steps are meaningful with no text; an
- * extension step only is when it names a from or a to, a character-removal
- * step when it names characters, and an insert step when it names text.
+ * Counters and whitespace steps are meaningful with no text; an extension
+ * step only is when it names a from or a to, a character-removal step when
+ * it names characters, and an insert step when it names text. A case step
+ * without find text transforms the whole name, except as a regex - a blank
+ * regex can never match, so it is dropped here rather than blocked later.
  */
 export function cleanSteps(steps: readonly ReplaceStep[]): ReplaceStep[] {
   return steps.filter((step) => {
-    if (step.kind === 'number' || step.kind === 'case' || step.kind === 'whitespace') {
-      return true;
-    }
+    if (step.kind === 'number' || step.kind === 'whitespace') return true;
+    if (step.kind === 'case') return step.find !== '' || !step.regex;
     if (step.kind === 'extension') {
       return normalizeExtension(step.from) !== '' || normalizeExtension(step.to) !== '';
     }
