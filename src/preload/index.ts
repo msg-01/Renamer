@@ -19,6 +19,7 @@ const api: RenamerApi = {
   getAppVersion: () => ipcRenderer.invoke('app:getVersion'),
   pickFolder: () => ipcRenderer.invoke('dialog:pickFolder'),
   scan: (request: ScanRequest) => ipcRenderer.invoke('fs:scan', request),
+  cancelScan: (scanId: number) => ipcRenderer.send('scan:cancel', scanId),
   generateRule: (request: SmartRuleRequest) => ipcRenderer.invoke('rule:generate', request),
   generateRuleFromExamples: (examples: SmartRuleRequest[]) =>
     ipcRenderer.invoke('rule:generateFromExamples', examples),

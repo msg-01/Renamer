@@ -257,6 +257,11 @@ export interface ScanRequest {
   depthLevel?: number;
   /** Defaults to 'from'. */
   depthMode?: DepthMode;
+  /**
+   * Caller-chosen id for cancellation. A scan replaces the previous one with
+   * the same id space: `cancelScan(id)` stops the traversal mid-tree.
+   */
+  scanId?: number;
 }
 
 export interface ScanResult {
@@ -272,6 +277,11 @@ export interface ScanResult {
    */
   ruleGaps?: RuleType[];
   error?: string;
+  /**
+   * True when the scan was stopped before it finished. The preview keeps
+   * whatever it showed before; a cancelled scan never paints a half-tree.
+   */
+  cancelled?: boolean;
 }
 
 export interface ApplyRequest {
@@ -331,6 +341,8 @@ export interface RenamerApi {
   getAppVersion(): Promise<string>;
   pickFolder(): Promise<string | null>;
   scan(request: ScanRequest): Promise<ScanResult>;
+  /** Stops the scan with this id mid-tree. Fire-and-forget. */
+  cancelScan(scanId: number): void;
   generateRule(request: SmartRuleRequest): Promise<string | null>;
   generateRuleFromExamples(examples: SmartRuleRequest[]): Promise<string | null>;
   /**

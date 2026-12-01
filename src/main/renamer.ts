@@ -87,6 +87,14 @@ interface CompiledRule {
   steps: ReplaceStep[] | null;
 }
 
+/** Thrown when a scan is stopped mid-tree; the IPC layer turns it into a result. */
+export class ScanCancelledError extends Error {
+  constructor() {
+    super('Scan cancelled');
+    this.name = 'ScanCancelledError';
+  }
+}
+
 /**
  * Learns steps for the part of the name that changes, given the constant
  * prefix/suffix already handled.
@@ -262,6 +270,12 @@ export class Renamer {
       scope: ItemScope;
       depthLevel?: number;
       depthMode?: DepthMode;
+      /**
+       * Checked between entries; true stops the scan mid-tree by throwing
+       * `ScanCancelledError`. Traversal awaits the filesystem often, so the
+       * flag is polled many times a second on a large tree.
+       */
+      shouldStop?: () => boolean;
     },
   ): Promise<RenameItem[]> {
     const items: RenameItem[] = [];
@@ -295,6 +309,8 @@ export class Renamer {
     while (stack.length > 0) {
       const { dir: current, level } = stack.pop()!;
 
+      if (options.shouldStop?.()) throw new ScanCancelledError();
+
       let entries;
       try {
         entries = await fs.readdir(current, { withFileTypes: true });
@@ -305,6 +321,8 @@ export class Renamer {
       }
 
       for (const entry of entries) {
+        if (options.shouldStop?.()) throw new ScanCancelledError();
+
         const fullPath = path.join(current, entry.name);
 
         if (SKIP_NAMES.has(entry.name)) continue;
@@ -783,10 +801,14 @@ export class Renamer {
    * B is still occupied when A runs. Flagging it is conservative, and the
    * checker must agree with what the executor will actually do.
    */
-  static async findExistingTargets(items: RenameItem[]): Promise<RenameItem[]> {
+  static async findExistingTargets(
+    items: RenameItem[],
+    shouldStop?: () => boolean,
+  ): Promise<RenameItem[]> {
     const hits: RenameItem[] = [];
 
     for (const item of items) {
+      if (shouldStop?.()) throw new ScanCancelledError();
       if (item.status !== 'PENDING' || !item.matched) continue;
 
       const parent = path.dirname(item.oldPath);

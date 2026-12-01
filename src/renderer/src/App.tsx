@@ -95,6 +95,8 @@ export default function App() {
   const editTicket = useRef(0);
   /** The newest scan owns the preview; a slow earlier scan is discarded. */
   const scanTicket = useRef(0);
+  /** Monotonic scan ids; the id of the scan currently in flight. */
+  const scanIdRef = useRef(0);
   /** Settings as last known, the single source for every write. */
   const settingsRef = useRef<AppSettings>(defaultSettings());
   /** Only the newest save may adopt the normalized result main returns. */
@@ -181,16 +183,28 @@ export default function App() {
       editTicket.current += 1;
       // A rescan after apply/revert must not erase the run's own report.
       if (!keepNotice) setNotice(null);
+      // A newer scan stops the older one mid-tree instead of racing it.
+      const scanId = ++scanIdRef.current;
+      if (scanId > 1) window.renamer.cancelScan(scanId - 1);
       try {
         const result = await window.renamer.scan({
           rootPath: target,
           ...scanRule(activeRules, activeScope),
           scope: activeScope,
+          scanId,
         });
 
         // A newer scan started while this one was in flight. Its result is the
         // one the user asked for last; this one must not paint over it.
         if (ticket !== scanTicket.current) return result;
+
+        // The user pressed Stop. Keep the last completed preview on screen; a
+        // half-tree would look like the folder really looks like that.
+        if (result.cancelled) {
+          setBusy(null);
+          setNotice({ kind: 'warn', text: 'Scan stopped. The preview shows the last completed scan.' });
+          return null;
+        }
 
         // Learn the level only while the level is still the app's guess. A
         // manual or example-derived level is a decision and must survive a
@@ -466,6 +480,11 @@ export default function App() {
   const rescan = () => {
     if (!rootPath) return;
     void runScan(rootPath, rulesRef.current, scope, depth);
+  };
+
+  /** Aborts the scan in flight; the last completed preview stays on screen. */
+  const stopScan = () => {
+    if (scanIdRef.current) window.renamer.cancelScan(scanIdRef.current);
   };
 
   // Scope is a scan parameter, so changing it must not leave a preview that
@@ -1209,10 +1228,10 @@ export default function App() {
                     <button
                       type="button"
                       className="quiet"
-                      disabled={busy !== null}
-                      onClick={rescan}
+                      disabled={busy !== null && busy !== 'scan'}
+                      onClick={busy === 'scan' ? stopScan : rescan}
                     >
-                      {busy === 'scan' ? 'Scanning…' : 'Rescan'}
+                      {busy === 'scan' ? 'Stop' : 'Rescan'}
                     </button>
                     <button
                       type="button"

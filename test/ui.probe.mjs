@@ -2276,6 +2276,58 @@ async function main() {
     0,
   );
 
+  console.log('\n=== the Stop button aborts a long scan ===');
+
+  // Folders heavy enough that the scan is still walking when Stop lands. The
+  // app's scope here is Folders, so the weight must be directories: each one
+  // costs a traversal lstat, a rule match, and an existing-target stat. The
+  // section runs last so the extra rows cannot disturb earlier counts.
+  const bigDir = path.join(SANDBOX, 'Big Library');
+  await mkdir(bigDir, { recursive: true });
+  const batch = [];
+  for (let i = 0; i < 1200; i++) {
+    batch.push(mkdir(path.join(bigDir, `Chapter ${i}_a1b2c3`), { recursive: true }));
+  }
+  await Promise.all(batch);
+
+  const barButton = (label) =>
+    `[...document.querySelectorAll('.bar-right button')].find((b) => b.textContent.trim() === ${JSON.stringify(label)})`;
+  const countBefore = await evaluate(
+    cdp,
+    `document.querySelector('.footer .lede b')?.textContent ?? null`,
+  );
+
+  await evaluate(cdp, `${barButton('Rescan')}?.click()`);
+  // Tight poll that clicks the instant the Stop label appears: the scan is
+  // fast, so a separate click roundtrip could land after it finished.
+  let sawStop = false;
+  for (let attempt = 0; attempt < 200 && !sawStop; attempt++) {
+    sawStop = await evaluate(
+      cdp,
+      `(() => { const b = ${barButton('Stop')}; if (b) { b.click(); return true; } return false; })()`,
+    );
+    if (!sawStop) await sleep(10);
+  }
+  check('a scan in flight turns Rescan into Stop', sawStop, true);
+  check(
+    'stopping says so and keeps the last preview',
+    await waitFor(
+      cdp,
+      `[...document.querySelectorAll('.notice')].some((n) => n.textContent.includes('Scan stopped'))`,
+    ),
+    true,
+  );
+  check(
+    'the stopped scan did not paint a half-tree',
+    await evaluate(cdp, `document.querySelector('.footer .lede b')?.textContent ?? null`),
+    countBefore,
+  );
+  check(
+    'the button returns to Rescan',
+    await waitFor(cdp, `!!${barButton('Rescan')}`),
+    true,
+  );
+
   const errors = cdp.events.filter(
     (event) =>
       event.method === 'Runtime.exceptionThrown' ||

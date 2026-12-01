@@ -2,7 +2,7 @@
 import path from 'path';
 import os from 'os';
 import assert from 'assert';
-import { Renamer } from '../src/main/renamer.ts';
+import { Renamer, ScanCancelledError } from '../src/main/renamer.ts';
 import { createSettingsStore } from '../src/main/settingsStore.ts';
 import {
   defaultSettings,
@@ -1792,6 +1792,38 @@ async function main() {
     applyReplaceSteps('baaad', [repeatStep]),
     'bxd',
   );
+
+  console.log('\n21. a scan can be stopped mid-tree');
+  const cancelDir = await makeSandbox('cancel');
+  const fullItems = await Renamer.scan(cancelDir, { pattern: HASH_RULE, scope: 'both' });
+  check('the uncancelled scan is the baseline', fullItems.length > 0, true);
+
+  let stopped = 0;
+  const stopAfterTwo = () => ++stopped > 2;
+  let cancelled = false;
+  try {
+    await Renamer.scan(cancelDir, {
+      pattern: HASH_RULE,
+      scope: 'both',
+      shouldStop: stopAfterTwo,
+    });
+  } catch (err) {
+    cancelled = err instanceof ScanCancelledError;
+  }
+  check('a stop flag thrown mid-tree is a ScanCancelledError', cancelled, true);
+
+  let neverCancelled = false;
+  try {
+    const partial = await Renamer.scan(cancelDir, {
+      pattern: HASH_RULE,
+      scope: 'both',
+      shouldStop: () => false,
+    });
+    neverCancelled = partial.length === fullItems.length;
+  } catch {
+    neverCancelled = false;
+  }
+  check('a flag that never fires changes nothing', neverCancelled, true);
 
   console.log(`\n${failures === 0 ? 'ALL TESTS PASSED' : `${failures} TEST(S) FAILED`}`);
   process.exit(failures === 0 ? 0 : 1);

@@ -10,7 +10,7 @@ import {
   resolve,
 } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Renamer, resolveRenamedPath } from './renamer';
+import { Renamer, ScanCancelledError, resolveRenamedPath } from './renamer';
 import { createSettingsStore, type SettingsStore } from './settingsStore';
 import { checkBatch } from '../shared/names';
 import { Verifier, type ItemSnapshot } from './verifier';
@@ -39,6 +39,9 @@ const currentDir = fileURLToPath(new URL('.', import.meta.url));
  * could ask main to rename anything the user can reach.
  */
 const approvedRoots = new Set<string>();
+
+/** Cancel flags for in-flight scans, keyed by the renderer's scan id. */
+const activeScans = new Map<number, () => void>();
 
 const errorMessage = (cause: unknown): string =>
   cause instanceof Error ? cause.message : String(cause);
@@ -300,6 +303,17 @@ function registerIpc(settingsStore: SettingsStore): void {
       error,
     });
 
+    // The renderer cancels a scan by id: a newer scan stops the older one, and
+    // the Stop button stops the current one. The flag is a plain closure over
+    // a boolean; the traversal polls it between entries.
+    const scanId = request?.scanId;
+    let stopped = false;
+    if (typeof scanId === 'number' && Number.isFinite(scanId)) {
+      activeScans.set(scanId, () => {
+        stopped = true;
+      });
+    }
+
     try {
       if (!request?.rootPath) return empty('No folder selected.');
       if (!isAbsolute(request.rootPath)) return empty('Folder path must be absolute.');
@@ -321,18 +335,30 @@ function registerIpc(settingsStore: SettingsStore): void {
         scope,
         depthLevel: request.depthLevel,
         depthMode: request.depthMode,
+        shouldStop: () => stopped,
       });
 
       const { collisions } = Renamer.checkCollisions(items);
-      const existing = await Renamer.findExistingTargets(items);
+      const existing = await Renamer.findExistingTargets(items, () => stopped);
       const ruleGaps = Renamer.missingRules(scope, request.rules);
 
       approvedRoots.add(rootPath.toLowerCase());
 
       return { rootPath, items, collisions, existing, ruleGaps };
     } catch (cause) {
+      if (cause instanceof ScanCancelledError) {
+        return { rootPath: request?.rootPath ?? '', items: [], collisions: [], existing: [], cancelled: true };
+      }
       return empty(errorMessage(cause));
+    } finally {
+      if (typeof scanId === 'number' && Number.isFinite(scanId)) activeScans.delete(scanId);
     }
+  });
+
+  // Fire-and-forget: the renderer never waits for the cancellation itself,
+  // only for the cancelled scan's own response.
+  ipcMain.on('scan:cancel', (_event, scanId: number) => {
+    if (typeof scanId === 'number' && Number.isFinite(scanId)) activeScans.get(scanId)?.();
   });
 
   /**
