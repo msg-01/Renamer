@@ -2276,6 +2276,39 @@ async function main() {
     0,
   );
 
+  console.log('\n=== the density toggle changes row height and persists ===');
+
+  const densityButton = `[...document.querySelectorAll('.bar-right button')].find((b) => b.textContent.trim() === 'Comfortable' || b.textContent.trim() === 'Compact')`;
+  await evaluate(cdp, `${densityButton}?.click()`);
+  await sleep(150);
+  check(
+    'switching to compact is announced on the button',
+    await evaluate(cdp, `${densityButton}?.textContent.trim()`),
+    'Compact',
+  );
+  check(
+    'the sheet carries the compact class',
+    await evaluate(cdp, `document.querySelector('.sheet')?.classList.contains('compact')`),
+    true,
+  );
+  check(
+    'rows actually shrink',
+    await evaluate(cdp, `document.querySelector('.trow')?.getBoundingClientRect().height`),
+    24,
+  );
+  check(
+    'the choice is stored',
+    await evaluate(cdp, `window.renamer.loadSettings().then((s) => s.density)`),
+    'compact',
+  );
+  await evaluate(cdp, `${densityButton}?.click()`);
+  await sleep(150);
+  check(
+    'switching back restores comfortable',
+    await evaluate(cdp, `window.renamer.loadSettings().then((s) => s.density)`),
+    'comfortable',
+  );
+
   console.log('\n=== the Stop button aborts a long scan ===');
 
   // Folders heavy enough that the scan is still walking when Stop lands. The

@@ -1416,6 +1416,13 @@ tbody tr:hover .arrow-cell {
   background: var(--row-sel);
 }
 
+/* Compact density: more rows on screen for big libraries. The header keeps
+   the same height as the rows so the sticky column line stays aligned. */
+.sheet.compact .trow,
+.sheet.compact .tree-head {
+  height: 24px;
+}
+
 .tcell-check {
   padding-left: 13px;
   display: flex;

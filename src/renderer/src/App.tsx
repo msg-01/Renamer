@@ -93,6 +93,8 @@ export default function App() {
   const [recents, setRecents] = useState<string[]>([]);
   /** Saved rule presets; mirrors the persisted list. */
   const [presets, setPresets] = useState<Preset[]>([]);
+  /** Row height in the preview; persisted with the settings. */
+  const [density, setDensity] = useState<'comfortable' | 'compact'>('comfortable');
   /** Latest edit per row, so a slow target check cannot resurrect an old one. */
   const editTicket = useRef(0);
   /** The newest scan owns the preview; a slow earlier scan is discarded. */
@@ -376,6 +378,7 @@ export default function App() {
       settingsRef.current = loaded;
       setRecents(loaded.recentFolders);
       setPresets(loaded.presets);
+      setDensity(loaded.density);
 
       const session = loaded.lastSession;
       if (!session) return;
@@ -487,6 +490,13 @@ export default function App() {
   /** Aborts the scan in flight; the last completed preview stays on screen. */
   const stopScan = () => {
     if (scanIdRef.current) window.renamer.cancelScan(scanIdRef.current);
+  };
+
+  /** Row density is a preference, not a scan parameter: save, don't rescan. */
+  const changeDensity = () => {
+    const next = density === 'compact' ? 'comfortable' : 'compact';
+    setDensity(next);
+    commitSettings({ ...settingsRef.current, density: next });
   };
 
   // Scope is a scan parameter, so changing it must not leave a preview that
@@ -1231,6 +1241,14 @@ export default function App() {
                     <button
                       type="button"
                       className="quiet"
+                      title="Row height in the preview"
+                      onClick={changeDensity}
+                    >
+                      {density === 'compact' ? 'Compact' : 'Comfortable'}
+                    </button>
+                    <button
+                      type="button"
+                      className="quiet"
                       disabled={busy !== null && busy !== 'scan'}
                       onClick={busy === 'scan' ? stopScan : rescan}
                     >
@@ -1256,7 +1274,7 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="sheet">
+                <div className={`sheet${density === 'compact' ? ' compact' : ''}`}>
                   <PreviewViews
                     view={view}
                     tree={tree}

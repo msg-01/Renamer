@@ -57,6 +57,8 @@ export interface AppSettings {
   /** Most recent first, deduplicated, capped. */
   recentFolders: string[];
   presets: Preset[];
+  /** Row height in the preview. Comfortable is the default. */
+  density: 'comfortable' | 'compact';
 }
 
 export const DEFAULT_RULE_PATTERN = '^(?<base>.+)_[0-9a-f]{6}$';
@@ -82,7 +84,13 @@ export function defaultRule(): SavedRule {
 }
 
 export function defaultSettings(): AppSettings {
-  return { version: 1, lastSession: null, recentFolders: [], presets: [] };
+  return {
+    version: 1,
+    lastSession: null,
+    recentFolders: [],
+    presets: [],
+    density: 'comfortable',
+  };
 }
 
 const MODES = new Set(['smart', 'regex', 'replace']);
@@ -286,6 +294,7 @@ export function sanitizeSettings(raw: unknown): AppSettings {
     lastSession: sanitizeSession(raw.lastSession),
     recentFolders: sanitizeRecent(raw.recentFolders),
     presets: sanitizePresets(raw.presets),
+    density: raw.density === 'compact' ? 'compact' : 'comfortable',
   };
 }
 
