@@ -189,6 +189,28 @@ export function activeSteps(steps: readonly ReplaceStep[]): ReplaceStep[] {
 }
 
 /**
+ * Compiled step patterns, keyed by source. Parsing a pattern is far more
+ * expensive than matching it, and a scan runs the same step once per name,
+ * so the pattern is parsed once here and cloned per use - cloning a RegExp
+ * skips the parse. The cache is bounded because the editor produces a new
+ * source on every keystroke.
+ */
+const stepRegexCache = new Map<string, RegExp>();
+const STEP_REGEX_CACHE_MAX = 200;
+
+export function stepRegex(source: string): RegExp {
+  let compiled = stepRegexCache.get(source);
+  if (!compiled) {
+    if (stepRegexCache.size >= STEP_REGEX_CACHE_MAX) stepRegexCache.clear();
+    compiled = new RegExp(source, 'g');
+    stepRegexCache.set(source, compiled);
+  }
+  // A fresh clone per call: global regexes carry `lastIndex` state, and a
+  // shared instance would leak it between names.
+  return new RegExp(compiled, compiled.flags);
+}
+
+/**
  * Title Case: lowercase everything, then capitalize the first letter of each
  * word. Word boundaries are any non-alphanumeric character, so `my.file_name`
  * becomes `My.File_Name` and digits keep their neighbours alone.
@@ -218,7 +240,7 @@ function applyCaseStep(name: string, step: CaseStep): string {
   // A blank find means "the whole name" only for a literal step. A blank
   // regex is invalid, and an invalid step must not run.
   if (!step.find) return step.regex ? name : transform(name);
-  if (step.regex) return name.replace(new RegExp(step.find, 'g'), transform);
+  if (step.regex) return name.replace(stepRegex(step.find), transform);
   return name.split(step.find).join(transform(step.find));
 }
 
@@ -311,7 +333,7 @@ export function runStemSteps(
     if (!step.find) continue;
 
     if (step.regex) {
-      out = out.replace(new RegExp(step.find, 'g'), step.replace);
+      out = out.replace(stepRegex(step.find), step.replace);
     } else {
       // split/join keeps `$1` literal in a non-regex step.
       out = out.split(step.find).join(step.replace);

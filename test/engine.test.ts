@@ -1745,6 +1745,54 @@ async function main() {
   });
   check('a restored slot always has an example row', noExamples.files.examples.length, 1);
 
+  console.log('\n18. step regexes are parsed once and cloned per use');
+  // The same step runs over many names in a scan; the compiled pattern must
+  // behave identically every time, with no `lastIndex` leaking between uses.
+  const repeatStep: ReplaceStep = { find: 'a+', replace: 'x', regex: true };
+  check(
+    'the same regex step gives the same answer twice in a row',
+    [
+      applyReplaceSteps('baaad', [repeatStep]),
+      applyReplaceSteps('baaad', [repeatStep]),
+    ],
+    ['bxd', 'bxd'],
+  );
+  check(
+    'a case regex step is stable across names',
+    [
+      applyReplaceSteps('ep.01', [{ kind: 'case', find: 'ep', regex: true, mode: 'upper' }]),
+      applyReplaceSteps('ep.02', [{ kind: 'case', find: 'ep', regex: true, mode: 'upper' }]),
+    ],
+    ['EP.01', 'EP.02'],
+  );
+  // Two steps sharing one source run in order: after the first rewrites the
+  // only `o`, the second finds nothing to do.
+  const twin = [
+    { find: 'o', replace: '0', regex: true },
+    { find: 'o', replace: '1', regex: true },
+  ] as ReplaceStep[];
+  check('twin regex steps run in order', applyReplaceSteps('foo', twin), 'f00');
+  // An invalid pattern throws every time (it must not be cached as working),
+  // and the cache bound does not change results.
+  const broken: ReplaceStep = { find: '(', replace: 'x', regex: true };
+  let threw = 0;
+  for (let i = 0; i < 3; i++) {
+    try {
+      applyReplaceSteps('name', [broken]);
+    } catch {
+      threw++;
+    }
+  }
+  check('an invalid regex throws every time, not just the first', threw, 3);
+  for (let i = 0; i < 250; i++) {
+    applyReplaceSteps('baaad', [{ find: `a{${i + 1}}`, replace: 'x', regex: true }]);
+  }
+  check(
+    'results are unchanged after the cache is cleared',
+    applyReplaceSteps('baaad', [repeatStep]),
+    'bxd',
+  );
+
   console.log(`\n${failures === 0 ? 'ALL TESTS PASSED' : `${failures} TEST(S) FAILED`}`);
   process.exit(failures === 0 ? 0 : 1);
 }
