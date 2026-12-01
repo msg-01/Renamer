@@ -112,15 +112,15 @@ npm run dev        # Vite dev server + Electron window, hot reload
 npm start          # run the built bundle (what Start Renamer.cmd calls)
 npm run build      # production bundles -> out/
 npm run typecheck  # TypeScript, no emit
-npm test           # engine test suite (160 checks)
+npm test           # engine test suite (317 checks)
 npm run dist       # NSIS installer + portable exe -> release/
 ```
 
 ## Publishing a release
 
 ```powershell
-git tag v0.2.0
-git push origin v0.2.0
+git tag v0.6.0
+git push origin v0.6.0
 ```
 
 `.github/workflows/release.yml` typechecks, runs the engine tests, builds the

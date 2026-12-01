@@ -126,6 +126,31 @@ if (!(await waitFor(cdp, `document.querySelectorAll('.trow').length > 0`, 120)))
   throw new Error('The tree never rendered rows');
 }
 
+// Show the Files scope: a file renamer's core job, and the file rows make the
+// preview read at a glance. The rule itself comes from the saved session.
+await evaluate(
+  cdp,
+  `[...document.querySelectorAll('.seg button')].find((b) => b.textContent.trim() === 'Files')?.click()`,
+);
+if (!(await waitFor(cdp, `document.querySelectorAll('.trow').length > 0`, 120))) {
+  throw new Error('The file scope never rendered rows');
+}
+
+// Open every branch so the affected files are visible in the capture instead
+// of hidden inside collapsed containers.
+for (let round = 0; round < 4; round++) {
+  const closed = await evaluate(
+    cdp,
+    `document.querySelectorAll('.trow[aria-expanded="false"]').length`,
+  );
+  if (!closed) break;
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.trow[aria-expanded="false"]')].forEach((row) => row.querySelector('.ttwist')?.click())`,
+  );
+  await sleep(250);
+}
+
 // Paper is the default theme; the tree is the default view. Give the layout a
 // moment to settle so the capture is not mid-transition.
 await sleep(800);
