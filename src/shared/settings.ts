@@ -147,6 +147,14 @@ function sanitizeSteps(raw: unknown): ReplaceStep[] {
           ...(step.disabled === true ? { disabled: true } : {}),
         };
       }
+      if (step.kind === 'extension') {
+        return {
+          kind: 'extension',
+          from: asString(step.from, MAX_NAME),
+          to: asString(step.to, MAX_NAME),
+          ...(step.disabled === true ? { disabled: true } : {}),
+        };
+      }
       return {
         find: asString(step.find, MAX_NAME * 4),
         replace: asString(step.replace, MAX_NAME * 4),

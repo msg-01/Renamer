@@ -34,8 +34,9 @@ where a naive `_.*$` pattern would have destroyed titles like
 - Renames **files**, **folders**, or **both** in one batch.
 - **Two rule languages** — *From examples* infers one keep-a-part pattern;
   *Replace* runs ordered find → replace steps (literal or regex), plus
-  **numbering** steps (zero-padded counters in scan order) and **case** steps
-  (UPPER, lower or Title Case, on the whole name or just the match). When a pattern
+  **numbering** steps (zero-padded counters in scan order), **case** steps
+  (UPPER, lower or Title Case, on the whole name or just the match) and
+  **extension** steps (`.jpeg` → `.jpg`, or drop the suffix). When a pattern
   cannot express the change — a prefix removed *and* a season number rewritten —
   Renamer says so and offers Replace, instead of asking for more examples it
   already has.
@@ -90,8 +91,8 @@ system-wide.
 1. **Choose folder** — the tree you want to scan.
 2. **What to rename** — Folders, Files, or Both.
 3. **Rule** — type one current → desired example and press **Work out the rule**,
-   or switch to **Replace** and add find → replace steps, including numbering
-   and case steps. With **Both**, the
+   or switch to **Replace** and add find → replace steps, including numbering,
+   case and extension steps. With **Both**, the
    *Same rule for both* toggle gives files and folders separate rules.
 4. **Depth** — accept the learned level, or set it with − / +.
 5. **Review** — switch between List, Tree, Diff and Paths; untick anything you

@@ -3,6 +3,7 @@ import type {
   CaseStep,
   DepthMode,
   DepthSource,
+  ExtensionStep,
   ItemScope,
   NumberingStep,
   ReplaceStep,
@@ -23,7 +24,9 @@ import {
   firstStepProblem,
   moveStep,
   newCaseStep,
+  newExtensionStep,
   newNumberingStep,
+  splitExtension,
 } from '../../../shared/replace';
 import {
   slotTypeFor,
@@ -187,7 +190,11 @@ export function Rail({
    */
   const setStep = (
     index: number,
-    patch: Partial<ReplaceTextStep> | Partial<NumberingStep> | Partial<CaseStep>,
+    patch:
+      | Partial<ReplaceTextStep>
+      | Partial<NumberingStep>
+      | Partial<CaseStep>
+      | Partial<ExtensionStep>,
   ) => {
     onSlot({
       steps: slot.steps.map((step, i) =>
@@ -463,7 +470,8 @@ export function Rail({
           <>
             {slot.steps.length === 0 ? (
               <p className="depth-note">
-                Steps run in order on the name without its extension. Files keep their extension.
+                Steps run in order. Extension steps change the suffix; every other step works on
+                the name without it.
               </p>
             ) : (
               slot.steps.map((step, index) => (
@@ -622,6 +630,30 @@ export function Rail({
                           <option value="lower">lower</option>
                         </select>
                       </>
+                    ) : step.kind === 'extension' ? (
+                      <>
+                        <input
+                          className="field"
+                          value={step.from}
+                          disabled={busy}
+                          spellCheck={false}
+                          aria-label={`Step ${index + 1} from`}
+                          placeholder="any ext"
+                          onChange={(event) => setStep(index, { from: event.target.value })}
+                        />
+                        <span className="arrow" aria-hidden="true">
+                          →
+                        </span>
+                        <input
+                          className="field"
+                          value={step.to}
+                          disabled={busy}
+                          spellCheck={false}
+                          aria-label={`Step ${index + 1} to`}
+                          placeholder="(none)"
+                          onChange={(event) => setStep(index, { to: event.target.value })}
+                        />
+                      </>
                     ) : (
                       <>
                         <input
@@ -649,7 +681,7 @@ export function Rail({
                     )}
                   </div>
                   <div className="step-tools">
-                    {step.kind !== 'number' && (
+                    {step.kind !== 'number' && step.kind !== 'extension' && (
                       <button
                         type="button"
                         className="chip"
@@ -744,6 +776,23 @@ export function Rail({
               >
                 <PlusIcon /> Add case
               </button>
+              {slotType !== 'folders' && (
+                <button
+                  type="button"
+                  className="add"
+                  disabled={busy}
+                  title="Change a file's extension without touching its name"
+                  onClick={() =>
+                    onSlot({
+                      steps: [...slot.steps, newExtensionStep()],
+                      stepsSource: 'typed',
+                      inferProblem: null,
+                    })
+                  }
+                >
+                  <PlusIcon /> Add extension
+                </button>
+              )}
             </div>
 
             {stepProblem && (
@@ -765,9 +814,8 @@ export function Rail({
               {sampleName.trim() !== '' && (
                 <p className="tester-result" aria-live="polite">
                   {(() => {
-                    const stem = sampleName.replace(/\.[^.]+$/, '');
-                    const ext = sampleName.slice(stem.length);
-                    let current = stem;
+                    const initialExt = splitExtension(sampleName).ext;
+                    let current = sampleName;
                     return (
                       <>
                         {stepsInUse.map((step, index) => {
@@ -786,8 +834,10 @@ export function Rail({
                           return line;
                         })}
                         <span className="tester-final">
-                          <code className="hit">{current + ext}</code>
-                          {ext && <small> · extension kept</small>}
+                          <code className="hit">{current}</code>
+                          {initialExt && splitExtension(current).ext === initialExt && (
+                            <small> · extension kept</small>
+                          )}
                         </span>
                         {stepsInUse.some((step) => step.kind === 'number') && (
                           <span className="tester-note">

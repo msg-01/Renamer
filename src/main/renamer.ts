@@ -15,7 +15,7 @@ import type {
   TypeRules,
 } from '../shared/types';
 import { checkBatch, describeNameProblem } from '../shared/names.ts';
-import { applyReplaceSteps, cleanSteps, firstStepProblem } from '../shared/replace.ts';
+import { applyReplaceSteps, cleanSteps, firstStepProblem, runStemSteps } from '../shared/replace.ts';
 
 /** Folders we never enter or rename. */
 const SKIP_NAMES = new Set(['$RECYCLE.BIN', 'System Volume Information', '_rename_logs']);
@@ -372,13 +372,13 @@ export class Renamer {
           const ext = isDir ? '' : path.extname(entry.name);
           newName = hit.viaStem ? hit.base + ext : hit.base;
         } else {
-          // Replace steps never touch the extension: a file keeps its type
-          // even when the user rewrites every other character.
-          const ext = isDir ? '' : path.extname(entry.name);
-          const stem = ext ? entry.name.slice(0, -ext.length) : entry.name;
+          // Steps see the full name and split it themselves: text, case and
+          // numbering work on the stem, extension steps on the extension.
           const counter = byType ? (isDir ? 'folders' : 'files') : 'single';
-          newName =
-            applyReplaceSteps(stem, rule.steps ?? [], { index: counters[counter] }) + ext;
+          newName = applyReplaceSteps(entry.name, rule.steps ?? [], {
+            index: counters[counter],
+            directory: isDir,
+          });
           counters[counter] += 1;
         }
 
@@ -745,7 +745,7 @@ export class Renamer {
         steps.push(...middle);
         if (steps.length === 0) continue;
 
-        if (pairs.every((pair) => applyReplaceSteps(pair.current, steps) === pair.desired)) {
+        if (pairs.every((pair) => runStemSteps(pair.current, steps) === pair.desired)) {
           return steps;
         }
       }

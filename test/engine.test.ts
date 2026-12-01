@@ -24,9 +24,11 @@ import {
   firstStepProblem,
   moveStep,
   newCaseStep,
+  newExtensionStep,
   newNumberingStep,
+  runStemSteps,
 } from '../src/shared/replace.ts';
-import type { CaseStep, NumberingStep } from '../src/shared/types.ts';
+import type { CaseStep, ExtensionStep, NumberingStep } from '../src/shared/types.ts';
 import { dominantDepth, withinDepth } from '../src/shared/depth.ts';
 
 const HASH_RULE = '^(?<base>.+)_[0-9a-f]{6}$';
@@ -622,7 +624,7 @@ async function main() {
       blkom.every((example) => {
         const stem = example.current.replace(/\.mp4$/, '');
         const want = example.desired.replace(/\.mp4$/, '');
-        return applyReplaceSteps(stem, replaceSteps) === want;
+        return runStemSteps(stem, replaceSteps) === want;
       }),
     true,
   );
@@ -981,6 +983,150 @@ async function main() {
     true,
   );
 
+  console.log('\n17f. extension steps change the suffix only');
+
+  const withExt = (patch: Partial<ExtensionStep> = {}) => ({
+    ...newExtensionStep(),
+    ...patch,
+  });
+
+  check(
+    'a step can change the extension',
+    applyReplaceSteps('photo.jpeg', [withExt({ from: 'jpeg', to: 'jpg' })]),
+    'photo.jpg',
+  );
+  check(
+    'the dot is optional on both sides',
+    applyReplaceSteps('photo.jpeg', [withExt({ from: '.jpeg', to: '.jpg' })]),
+    'photo.jpg',
+  );
+  check(
+    'a dotted stem keeps every dot of its own',
+    applyReplaceSteps('my.photo.v2.png', [withExt({ from: 'png', to: 'gif' })]),
+    'my.photo.v2.gif',
+  );
+  check(
+    'the from match ignores case',
+    applyReplaceSteps('photo.JPEG', [withExt({ from: 'jpeg', to: 'jpg' })]),
+    'photo.jpg',
+  );
+  check(
+    'a non-match leaves the name alone',
+    applyReplaceSteps('photo.png', [withExt({ from: 'jpeg', to: 'jpg' })]),
+    'photo.png',
+  );
+  check(
+    'a blank from matches any extension',
+    applyReplaceSteps('photo.bmp', [withExt({ to: 'png' })]),
+    'photo.png',
+  );
+  check(
+    'including a file with none',
+    applyReplaceSteps('README', [withExt({ to: 'md' })]),
+    'README.md',
+  );
+  check(
+    'a blank to removes the extension',
+    applyReplaceSteps('photo.png', [withExt({ from: 'png' })]),
+    'photo',
+  );
+  check(
+    'a paused extension step does nothing',
+    applyReplaceSteps('photo.png', [withExt({ from: 'png', to: 'jpg', disabled: true })]),
+    'photo.png',
+  );
+  check(
+    'folders are never touched',
+    applyReplaceSteps('Photo.jpg', [withExt({ from: 'jpg', to: 'png' })], { directory: true }),
+    'Photo.jpg',
+  );
+  check(
+    'a leading dot is part of the name, not an extension',
+    applyReplaceSteps('.gitignore', [withExt({ from: 'gitignore', to: 'txt' })]),
+    '.gitignore',
+  );
+  check(
+    'a text step cannot rewrite the extension',
+    applyReplaceSteps('photo.jpg', [{ find: 'jpg', replace: 'png', regex: false }]),
+    'photo.jpg',
+  );
+  check(
+    'text and extension steps do not depend on their order',
+    [
+      applyReplaceSteps('IMG_0001.jpeg', [
+        withExt({ from: 'jpeg', to: 'jpg' }),
+        { find: 'IMG_', replace: '', regex: false },
+      ]),
+      applyReplaceSteps('IMG_0001.jpeg', [
+        { find: 'IMG_', replace: '', regex: false },
+        withExt({ from: 'jpeg', to: 'jpg' }),
+      ]),
+    ],
+    ['0001.jpg', '0001.jpg'],
+  );
+  check('an extension step needs no find text', firstStepProblem([withExt({ from: 'png', to: 'jpg' })]), null);
+  check('a blank extension step is not a rule', cleanSteps([withExt()]).length, 0);
+  check(
+    'a from-only step survives cleanSteps',
+    cleanSteps([withExt({ from: 'png' })]).length,
+    1,
+  );
+  check(
+    'the summary reads like the change',
+    describeStep(withExt({ from: 'jpeg', to: 'jpg' })),
+    '.jpeg → .jpg',
+  );
+  check(
+    'the summary names an open from',
+    describeStep(withExt({ to: 'jpg' })),
+    'any extension → .jpg',
+  );
+  check(
+    'the summary names removal',
+    describeStep(withExt({ from: 'png' })),
+    '.png → (no extension)',
+  );
+  check(
+    'a path separator is not an extension',
+    firstStepProblem([withExt({ to: 'a/b' })]),
+    { index: 1, message: 'An extension cannot contain \\ / : * ? " < > |' },
+  );
+  check(
+    'a second dot is refused',
+    firstStepProblem([withExt({ from: '.tar.gz' })]),
+    { index: 1, message: 'Use one extension, without dots' },
+  );
+
+  const extDir = await makeSandbox('extension');
+  await fs.mkdir(path.join(extDir, 'Album.jpg'));
+  const extItems = await Renamer.scan(extDir, {
+    rules: { files: { kind: 'replace', steps: [withExt({ from: 'jpg', to: 'webp' })] } },
+    scope: 'files',
+  });
+  const converted = extItems.filter((item) => item.status === 'PENDING');
+  check('both jpgs become targets', converted.length, 2);
+  check(
+    'the extension changes and the stem does not',
+    converted.every((item) => item.newName === item.oldName.replace(/\.jpg$/, '.webp')),
+    true,
+  );
+  check(
+    'files of other types are counted, not offered',
+    extItems
+      .filter((item) => item.status === 'SKIPPED')
+      .map((item) => item.oldName)
+      .sort(),
+    ['Chapter 3_def456.png', 'normal.txt'],
+  );
+
+  const folderExtItems = await Renamer.scan(extDir, {
+    scope: 'folders',
+    rules: { folders: { kind: 'replace', steps: [withExt({ from: 'jpg', to: 'png' })] } },
+  });
+  const album = folderExtItems.find((item) => item.oldName === 'Album.jpg');
+  check('an extension step never renames a folder', album?.status, 'SKIPPED');
+  check('even when the folder name ends in one', album?.newName, 'Album.jpg');
+
   const hashInfer = Renamer.inferRule(
     [{ current: 'Chapter 1_bb5ec6', desired: 'Chapter 1' }],
     'pattern',
@@ -1250,6 +1396,7 @@ async function main() {
             { find: 'a', replace: 'b', regex: false },
             { kind: 'case', find: '', regex: false, mode: 'upper' },
             { kind: 'case', find: 'x', regex: false, mode: 'sideways' },
+            { kind: 'extension', from: '.jpeg', to: 'jpg' },
           ],
           stepsSource: 'typed',
         },
@@ -1287,6 +1434,11 @@ async function main() {
     'an unknown case mode falls back to title',
     numberedDoc.lastSession?.rule.files.steps[3],
     { kind: 'case', find: 'x', regex: false, mode: 'title' },
+  );
+  check(
+    'an extension step survives a save',
+    numberedDoc.lastSession?.rule.files.steps[4],
+    { kind: 'extension', from: '.jpeg', to: 'jpg' },
   );
 
   const junkSession = sanitizeSettings({

@@ -116,7 +116,22 @@ export interface CaseStep {
   disabled?: boolean;
 }
 
-export type ReplaceStep = ReplaceTextStep | NumberingStep | CaseStep;
+/**
+ * Rewrites the file's extension and nothing else.
+ *
+ * `from` and `to` are typed with or without the leading dot. A blank `from`
+ * matches every file; a blank `to` removes the extension. Folders are never
+ * touched by this step.
+ */
+export interface ExtensionStep {
+  kind: 'extension';
+  from: string;
+  to: string;
+  /** A disabled step stays in the editor but does not run. */
+  disabled?: boolean;
+}
+
+export type ReplaceStep = ReplaceTextStep | NumberingStep | CaseStep | ExtensionStep;
 
 /**
  * A rule the engine can run.

@@ -1424,6 +1424,111 @@ async function main() {
     true,
   );
 
+  console.log('\n=== an extension step changes only the suffix ===');
+
+  const addExtension = `[...document.querySelectorAll('.rail .add')].find((b) => b.textContent.includes('Add extension'))`;
+  check(
+    'the rail offers an extension step',
+    await evaluate(cdp, `Boolean(${addExtension})`),
+    true,
+  );
+  await evaluate(cdp, `${addExtension}?.click()`);
+  await sleep(250);
+  check(
+    'adding one creates a second step',
+    await evaluate(cdp, `document.querySelectorAll('.step-edit').length`),
+    2,
+  );
+  check(
+    'it starts with an open from',
+    await evaluate(cdp, `document.querySelector('input[aria-label="Step 2 from"]')?.value`),
+    '',
+  );
+  check(
+    'and an open to',
+    await evaluate(cdp, `document.querySelector('input[aria-label="Step 2 to"]')?.value`),
+    '',
+  );
+  check(
+    'the placeholders explain both sides',
+    await evaluate(
+      cdp,
+      `[
+        document.querySelector('input[aria-label="Step 2 from"]')?.placeholder,
+        document.querySelector('input[aria-label="Step 2 to"]')?.placeholder,
+      ]`,
+    ),
+    ['any ext', '(none)'],
+  );
+  check(
+    'an extension step has no regex chip',
+    await evaluate(
+      cdp,
+      `[...document.querySelectorAll('.step-edit')][1]?.querySelector('.step-tools')?.textContent?.includes('regex')`,
+    ),
+    false,
+  );
+
+  await evaluate(cdp, setStepField(2, 'from', 'png'));
+  await sleep(150);
+  await evaluate(cdp, setStepField(2, 'to', 'jpg'));
+  await sleep(200);
+  await evaluate(cdp, clickRescan);
+  check(
+    'the preview swaps the extension and keeps the stem',
+    await waitFor(cdp, `${numberedAfter('page_01_a1b2c3.png')} === 'pg-01_a1b2c3.jpg'`, 200),
+    true,
+  );
+  check(
+    'the summary reads like the change',
+    await evaluate(
+      cdp,
+      `[...document.querySelectorAll('.step-summary li code')].map((c) => c.textContent)`,
+    ),
+    ['page_ → pg-', '.png → .jpg'],
+  );
+  check(
+    'the tester applies the extension step too',
+    await evaluate(cdp, `document.querySelector('.tester-final code')?.textContent`),
+    'pg-09_a1b2c3.jpg',
+  );
+  check(
+    'and no longer says the extension was kept',
+    await evaluate(cdp, `Boolean(document.querySelector('.tester-final small'))`),
+    false,
+  );
+
+  await evaluate(cdp, pickRuleTab('Folders'));
+  await sleep(250);
+  check(
+    'folders cannot take an extension step',
+    await evaluate(cdp, `Boolean(${addExtension})`),
+    false,
+  );
+  await evaluate(cdp, pickRuleTab('Files'));
+  await sleep(250);
+  check(
+    'files still can',
+    await evaluate(cdp, `Boolean(${addExtension})`),
+    true,
+  );
+
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.step-edit button')].find((b) => b.getAttribute('aria-label')?.startsWith('Remove step 2'))?.click()`,
+  );
+  await evaluate(cdp, clickRescan);
+  check(
+    'removing the extension step restores the rule',
+    await waitFor(cdp, `${numberedAfter('page_01_a1b2c3.png')} === 'pg-01_a1b2c3.png'`, 200),
+    true,
+  );
+  check(
+    'and the step count is back to one',
+    await evaluate(cdp, `document.querySelectorAll('.step-edit').length`),
+    1,
+  );
+
   console.log('\n=== the live step tester ===');
 
   const setSample = (value) => `(() => {
