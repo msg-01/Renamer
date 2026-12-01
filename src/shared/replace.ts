@@ -15,8 +15,11 @@ import type {
   CaseMode,
   CaseStep,
   ExtensionStep,
+  InsertStep,
   NumberingStep,
   ReplaceStep,
+  StripStep,
+  WhitespaceStep,
 } from './types';
 
 /** Counter settings the editor and sanitizer share. */
@@ -36,6 +39,21 @@ export function newCaseStep(): CaseStep {
 /** What a freshly added extension step does: `.jpeg` → `.jpg`. */
 export function newExtensionStep(): ExtensionStep {
   return { kind: 'extension', from: '', to: '' };
+}
+
+/** What a freshly added whitespace step does: trim and collapse spaces. */
+export function newWhitespaceStep(): WhitespaceStep {
+  return { kind: 'whitespace' };
+}
+
+/** What a freshly added character-removal step does: nothing until typed. */
+export function newStripStep(): StripStep {
+  return { kind: 'strip', characters: '', replace: '' };
+}
+
+/** What a freshly added insert step does: nothing until typed. */
+export function newInsertStep(): InsertStep {
+  return { kind: 'insert', text: '', at: 'start', position: 0 };
 }
 
 /**
@@ -66,15 +84,20 @@ export function numberValue(step: NumberingStep, index: number): string {
 /**
  * Steps the editor left blank are not a rule. A row with find text is kept
  * even when its replacement is empty: deleting text is the common case.
- * Counters and case steps are meaningful with no find text; an extension
- * step only is when it names a from or a to.
+ * Counters, case and whitespace steps are meaningful with no text; an
+ * extension step only is when it names a from or a to, a character-removal
+ * step when it names characters, and an insert step when it names text.
  */
 export function cleanSteps(steps: readonly ReplaceStep[]): ReplaceStep[] {
   return steps.filter((step) => {
-    if (step.kind === 'number' || step.kind === 'case') return true;
+    if (step.kind === 'number' || step.kind === 'case' || step.kind === 'whitespace') {
+      return true;
+    }
     if (step.kind === 'extension') {
       return normalizeExtension(step.from) !== '' || normalizeExtension(step.to) !== '';
     }
+    if (step.kind === 'strip') return step.characters !== '';
+    if (step.kind === 'insert') return step.text !== '';
     return step.find !== '' || step.replace !== '';
   });
 }
@@ -110,7 +133,14 @@ function extensionProblem(value: string): string | null {
 
 /** Why this step cannot run, or null when it can. */
 export function describeStepProblem(step: ReplaceStep): string | null {
-  if (step.kind === 'number') return null;
+  if (
+    step.kind === 'number' ||
+    step.kind === 'whitespace' ||
+    step.kind === 'strip' ||
+    step.kind === 'insert'
+  ) {
+    return null;
+  }
 
   if (step.kind === 'extension') {
     return extensionProblem(step.from) ?? extensionProblem(step.to);
@@ -248,6 +278,35 @@ export function runStemSteps(
 
     if (step.kind === 'extension') continue;
 
+    if (step.kind === 'whitespace') {
+      out = out.trim().replace(/\s+/g, ' ');
+      continue;
+    }
+
+    if (step.kind === 'strip') {
+      // Literal set semantics: no regex, duplicates are harmless, and an
+      // empty replacement deletes the character. A space is a valid member.
+      for (const character of new Set(step.characters)) {
+        out = out.split(character).join(step.replace);
+      }
+      continue;
+    }
+
+    if (step.kind === 'insert') {
+      if (!step.text) continue;
+      const at = Math.min(
+        out.length,
+        Math.max(0, Math.trunc(step.position) || 0),
+      );
+      out =
+        step.at === 'start'
+          ? step.text + out
+          : step.at === 'end'
+            ? out + step.text
+            : out.slice(0, at) + step.text + out.slice(at);
+      continue;
+    }
+
     if (!step.find) continue;
 
     if (step.regex) {
@@ -307,6 +366,17 @@ export function describeStep(step: ReplaceStep): string {
     const fromLabel = from === '' ? 'any extension' : `.${from}`;
     const toLabel = to === '' ? '(no extension)' : `.${to}`;
     return `${fromLabel} → ${toLabel}`;
+  }
+  if (step.kind === 'whitespace') return 'Trim and collapse spaces';
+  if (step.kind === 'strip') {
+    return step.replace === ''
+      ? `Remove "${step.characters}"`
+      : `Remove "${step.characters}" → "${step.replace}"`;
+  }
+  if (step.kind === 'insert') {
+    if (step.at === 'start') return `Start with "${step.text}"`;
+    if (step.at === 'end') return `End with "${step.text}"`;
+    return `Insert "${step.text}" after ${step.position}`;
   }
   const find = step.regex ? `/${step.find}/` : step.find;
   const replace = step.replace === '' ? '(remove)' : step.replace;

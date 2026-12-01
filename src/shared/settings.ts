@@ -155,6 +155,29 @@ function sanitizeSteps(raw: unknown): ReplaceStep[] {
           ...(step.disabled === true ? { disabled: true } : {}),
         };
       }
+      if (step.kind === 'whitespace') {
+        return {
+          kind: 'whitespace',
+          ...(step.disabled === true ? { disabled: true } : {}),
+        };
+      }
+      if (step.kind === 'strip') {
+        return {
+          kind: 'strip',
+          characters: asString(step.characters, MAX_NAME),
+          replace: asString(step.replace, MAX_NAME),
+          ...(step.disabled === true ? { disabled: true } : {}),
+        };
+      }
+      if (step.kind === 'insert') {
+        return {
+          kind: 'insert',
+          text: asString(step.text, MAX_NAME * 4),
+          at: step.at === 'end' || step.at === 'after' ? step.at : 'start',
+          position: asInt(step.position, 0, MAX_START, 0),
+          ...(step.disabled === true ? { disabled: true } : {}),
+        };
+      }
       return {
         find: asString(step.find, MAX_NAME * 4),
         replace: asString(step.replace, MAX_NAME * 4),

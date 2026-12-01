@@ -1529,6 +1529,204 @@ async function main() {
     1,
   );
 
+  console.log('\n=== whitespace, removal and insert steps ===');
+
+  const setStepSelect = (index, part, value) => `(() => {
+    const select = document.querySelector('select[aria-label="Step ${index} ${part}"]');
+    if (!select) return false;
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+    setter.call(select, ${JSON.stringify(value)});
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  })()`;
+  const setSampleNow = (value) => `(() => {
+    const input = document.querySelector('input[aria-label="Sample name"]');
+    if (!input) return false;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    setter.call(input, ${JSON.stringify(value)});
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  })()`;
+
+  const addWhitespace = `[...document.querySelectorAll('.rail .add')].find((b) => b.textContent.includes('Add whitespace'))`;
+  check(
+    'the rail offers a whitespace step',
+    await evaluate(cdp, `Boolean(${addWhitespace})`),
+    true,
+  );
+  await evaluate(cdp, `${addWhitespace}?.click()`);
+  await sleep(250);
+  check(
+    'adding one creates a second step',
+    await evaluate(cdp, `document.querySelectorAll('.step-edit').length`),
+    2,
+  );
+  check(
+    'it explains itself with no fields to fill',
+    await evaluate(cdp, `document.querySelector('.step-static')?.textContent`),
+    'Trim ends · collapse repeated spaces',
+  );
+  check(
+    'the summary says so',
+    await evaluate(
+      cdp,
+      `[...document.querySelectorAll('.step-summary li code')].map((c) => c.textContent)`,
+    ),
+    ['page_ → pg-', 'Trim and collapse spaces'],
+  );
+  await evaluate(cdp, setSampleNow('  page_09  .png'));
+  await sleep(250);
+  check(
+    'the tester trims and collapses',
+    await evaluate(cdp, `document.querySelector('.tester-final code')?.textContent`),
+    'pg-09.png',
+  );
+  await evaluate(cdp, setSampleNow('page_09_a1b2c3.png'));
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.step-edit button')].find((b) => b.getAttribute('aria-label')?.startsWith('Remove step 2'))?.click()`,
+  );
+  await sleep(250);
+  check(
+    'removing it restores the rule',
+    await evaluate(cdp, `document.querySelectorAll('.step-edit').length`),
+    1,
+  );
+
+  const addRemoval = `[...document.querySelectorAll('.rail .add')].find((b) => b.textContent.includes('Add removal'))`;
+  check(
+    'the rail offers a removal step',
+    await evaluate(cdp, `Boolean(${addRemoval})`),
+    true,
+  );
+  await evaluate(cdp, `${addRemoval}?.click()`);
+  await sleep(250);
+  check(
+    'it starts with empty fields',
+    await evaluate(
+      cdp,
+      `[
+        document.querySelector('input[aria-label="Step 2 characters"]')?.value,
+        document.querySelector('input[aria-label="Step 2 replacement"]')?.value,
+      ]`,
+    ),
+    ['', ''],
+  );
+  await evaluate(cdp, setStepField(2, 'characters', '_-'));
+  await sleep(150);
+  await evaluate(cdp, setStepField(2, 'replacement', ' '));
+  await sleep(200);
+  await evaluate(cdp, clickRescan);
+  check(
+    'the preview turns both characters into spaces',
+    await waitFor(cdp, `${numberedAfter('page_01_a1b2c3.png')} === 'pg 01 a1b2c3.png'`, 200),
+    true,
+  );
+  check(
+    'the summary names the set and its replacement',
+    await evaluate(
+      cdp,
+      `[...document.querySelectorAll('.step-summary li code')].map((c) => c.textContent)`,
+    ),
+    ['page_ → pg-', 'Remove "_-" → " "'],
+  );
+  check(
+    'the tester follows the same rule',
+    await evaluate(cdp, `document.querySelector('.tester-final code')?.textContent`),
+    'pg 09 a1b2c3.png',
+  );
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.step-edit button')].find((b) => b.getAttribute('aria-label')?.startsWith('Remove step 2'))?.click()`,
+  );
+  await evaluate(cdp, clickRescan);
+  check(
+    'removing it restores the rule',
+    await waitFor(cdp, `${numberedAfter('page_01_a1b2c3.png')} === 'pg-01_a1b2c3.png'`, 200),
+    true,
+  );
+
+  const addInsert = `[...document.querySelectorAll('.rail .add')].find((b) => b.textContent.includes('Add insert'))`;
+  check('the rail offers an insert step', await evaluate(cdp, `Boolean(${addInsert})`), true);
+  await evaluate(cdp, `${addInsert}?.click()`);
+  await sleep(250);
+  check(
+    'it starts at the start',
+    await evaluate(cdp, `document.querySelector('select[aria-label="Step 2 insert at"]')?.value`),
+    'start',
+  );
+  check(
+    'with no character count field yet',
+    await evaluate(cdp, `Boolean(document.querySelector('input[aria-label="Step 2 after"]'))`),
+    false,
+  );
+  await evaluate(cdp, setStepField(2, 'text', 'PRE-'));
+  await sleep(200);
+  await evaluate(cdp, clickRescan);
+  check(
+    'the preview gains the prefix',
+    await waitFor(cdp, `${numberedAfter('page_01_a1b2c3.png')} === 'PRE-pg-01_a1b2c3.png'`, 200),
+    true,
+  );
+  check(
+    'the summary describes the prefix',
+    await evaluate(
+      cdp,
+      `[...document.querySelectorAll('.step-summary li code')].map((c) => c.textContent)`,
+    ),
+    ['page_ → pg-', 'Start with "PRE-"'],
+  );
+  check(
+    'the tester shows the prefix on the stem',
+    await evaluate(cdp, `document.querySelector('.tester-final code')?.textContent`),
+    'PRE-pg-09_a1b2c3.png',
+  );
+
+  await evaluate(cdp, setStepSelect(2, 'insert at', 'after'));
+  await sleep(200);
+  check(
+    'choosing After reveals a character count',
+    await evaluate(cdp, `Boolean(document.querySelector('input[aria-label="Step 2 after"]'))`),
+    true,
+  );
+  await evaluate(cdp, setStepField(2, 'text', 'X'));
+  await sleep(150);
+  await evaluate(
+    cdp,
+    `(() => {
+      const input = document.querySelector('input[aria-label="Step 2 after"]');
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      setter.call(input, '3');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    })()`,
+  );
+  await sleep(200);
+  await evaluate(cdp, clickRescan);
+  check(
+    'the text lands after the chosen count',
+    await waitFor(cdp, `${numberedAfter('page_01_a1b2c3.png')} === 'pg-X01_a1b2c3.png'`, 200),
+    true,
+  );
+  check(
+    'the summary names the position',
+    await evaluate(
+      cdp,
+      `[...document.querySelectorAll('.step-summary li code')].map((c) => c.textContent)`,
+    ),
+    ['page_ → pg-', 'Insert "X" after 3'],
+  );
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.step-edit button')].find((b) => b.getAttribute('aria-label')?.startsWith('Remove step 2'))?.click()`,
+  );
+  await evaluate(cdp, clickRescan);
+  check(
+    'removing the insert restores the rule',
+    await waitFor(cdp, `${numberedAfter('page_01_a1b2c3.png')} === 'pg-01_a1b2c3.png'`, 200),
+    true,
+  );
+
   console.log('\n=== the live step tester ===');
 
   const setSample = (value) => `(() => {

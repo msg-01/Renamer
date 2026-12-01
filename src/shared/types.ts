@@ -131,7 +131,52 @@ export interface ExtensionStep {
   disabled?: boolean;
 }
 
-export type ReplaceStep = ReplaceTextStep | NumberingStep | CaseStep | ExtensionStep;
+/**
+ * Trims the ends of a name and collapses every run of whitespace to one
+ * space. Names copied from a web page often carry both.
+ */
+export interface WhitespaceStep {
+  kind: 'whitespace';
+  /** A disabled step stays in the editor but does not run. */
+  disabled?: boolean;
+}
+
+/**
+ * Removes a set of characters from the name. Every character listed in
+ * `characters` is removed wherever it appears; `replace` says what to put in
+ * its place (empty means nothing). The set is literal: `.*` removes dots and
+ * stars, it is not a regex.
+ */
+export interface StripStep {
+  kind: 'strip';
+  characters: string;
+  replace: string;
+  /** A disabled step stays in the editor but does not run. */
+  disabled?: boolean;
+}
+
+/**
+ * Inserts text into the name: before it, after it, or after a character
+ * count. Positions beyond the name append, so the step never drops text.
+ */
+export interface InsertStep {
+  kind: 'insert';
+  text: string;
+  at: 'start' | 'end' | 'after';
+  /** Characters to keep before the text; only used when `at` is 'after'. */
+  position: number;
+  /** A disabled step stays in the editor but does not run. */
+  disabled?: boolean;
+}
+
+export type ReplaceStep =
+  | ReplaceTextStep
+  | NumberingStep
+  | CaseStep
+  | ExtensionStep
+  | WhitespaceStep
+  | StripStep
+  | InsertStep;
 
 /**
  * A rule the engine can run.

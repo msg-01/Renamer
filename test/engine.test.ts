@@ -25,10 +25,19 @@ import {
   moveStep,
   newCaseStep,
   newExtensionStep,
+  newInsertStep,
   newNumberingStep,
+  newStripStep,
+  newWhitespaceStep,
   runStemSteps,
 } from '../src/shared/replace.ts';
-import type { CaseStep, ExtensionStep, NumberingStep } from '../src/shared/types.ts';
+import type {
+  CaseStep,
+  ExtensionStep,
+  InsertStep,
+  NumberingStep,
+  StripStep,
+} from '../src/shared/types.ts';
 import { dominantDepth, withinDepth } from '../src/shared/depth.ts';
 
 const HASH_RULE = '^(?<base>.+)_[0-9a-f]{6}$';
@@ -1127,6 +1136,164 @@ async function main() {
   check('an extension step never renames a folder', album?.status, 'SKIPPED');
   check('even when the folder name ends in one', album?.newName, 'Album.jpg');
 
+  console.log('\n17g. whitespace steps tidy the name');
+
+  const ws = () => newWhitespaceStep();
+
+  check('spaces at the ends go', applyReplaceSteps('  photo  ', [ws()]), 'photo');
+  check('a run of whitespace becomes one space', applyReplaceSteps('a   b\tc', [ws()]), 'a b c');
+  check('single spaces stay', applyReplaceSteps('a b', [ws()]), 'a b');
+  check(
+    'the extension is split off before trimming',
+    applyReplaceSteps('  photo  .jpg', [ws()]),
+    'photo.jpg',
+  );
+  check(
+    'a paused whitespace step does nothing',
+    applyReplaceSteps('  photo  ', [{ ...newWhitespaceStep(), disabled: true }]),
+    '  photo  ',
+  );
+  check('a whitespace step needs no find text', firstStepProblem([ws()]), null);
+  check('it survives cleanSteps', cleanSteps([ws()]).length, 1);
+  check('the summary says what it does', describeStep(ws()), 'Trim and collapse spaces');
+
+  console.log('\n17h. a removal step strips a literal character set');
+
+  const strip = (patch: Partial<StripStep> = {}) => ({ ...newStripStep(), ...patch });
+
+  check(
+    'dots and underscores can go',
+    applyReplaceSteps('My.Series_Name.txt', [strip({ characters: '._' })]),
+    'MySeriesName.txt',
+  );
+  check(
+    'or become spaces',
+    applyReplaceSteps('My.Series_Name.txt', [strip({ characters: '._', replace: ' ' })]),
+    'My Series Name.txt',
+  );
+  check(
+    'a folder has no suffix to protect',
+    applyReplaceSteps(
+      'My.Series.Name',
+      [strip({ characters: '.', replace: ' ' })],
+      { directory: true },
+    ),
+    'My Series Name',
+  );
+  check(
+    'the set is literal, not a regex',
+    applyReplaceSteps('a*b.c.txt', [strip({ characters: '.*' })]),
+    'abc.txt',
+  );
+  check(
+    'duplicates in the set are harmless',
+    applyReplaceSteps('a_b_c', [strip({ characters: '__' })]),
+    'abc',
+  );
+  check(
+    'only the stem is stripped',
+    applyReplaceSteps('a.b.jpeg', [strip({ characters: '.' })]),
+    'ab.jpeg',
+  );
+  check(
+    'a character the name does not contain changes nothing',
+    applyReplaceSteps('photo', [strip({ characters: '._' })]),
+    'photo',
+  );
+  check(
+    'spaces are valid members',
+    applyReplaceSteps('a b c', [strip({ characters: ' ' })]),
+    'abc',
+  );
+  check(
+    'a replacement is literal, never a capture reference',
+    applyReplaceSteps('a_b', [strip({ characters: '_', replace: '$1' })]),
+    'a$1b',
+  );
+  check(
+    'a paused removal does nothing',
+    applyReplaceSteps('a_b', [strip({ characters: '_', disabled: true })]),
+    'a_b',
+  );
+  check('blank characters are not a rule', cleanSteps([strip()]).length, 0);
+  check('a one-character set is a rule', cleanSteps([strip({ characters: ' ' })]).length, 1);
+  check('a removal step needs no find text', firstStepProblem([strip({ characters: '_' })]), null);
+  check('the summary names the set', describeStep(strip({ characters: '._' })), 'Remove "._"');
+  check(
+    'and the replacement',
+    describeStep(strip({ characters: '._', replace: ' ' })),
+    'Remove "._" → " "',
+  );
+  check(
+    'removal then whitespace tidies the gaps it leaves',
+    applyReplaceSteps('a._b.txt', [strip({ characters: '._', replace: ' ' }), ws()]),
+    'a b.txt',
+  );
+  check(
+    'in the other order the gaps stay double',
+    applyReplaceSteps('a._b.txt', [ws(), strip({ characters: '._', replace: ' ' })]),
+    'a  b.txt',
+  );
+
+  console.log('\n17i. an insert step puts text at a chosen spot');
+
+  const insert = (patch: Partial<InsertStep> = {}) => ({ ...newInsertStep(), ...patch });
+
+  check('text can go at the start', applyReplaceSteps('photo', [insert({ text: 'PRE-' })]), 'PRE-photo');
+  check(
+    'or at the end',
+    applyReplaceSteps('photo', [insert({ text: ' - v2', at: 'end' })]),
+    'photo - v2',
+  );
+  check(
+    'or after a character count',
+    applyReplaceSteps('photo', [insert({ text: 'X', at: 'after', position: 2 })]),
+    'phXoto',
+  );
+  check(
+    'after zero means the start',
+    applyReplaceSteps('photo', [insert({ text: 'X', at: 'after', position: 0 })]),
+    'Xphoto',
+  );
+  check(
+    'a count past the end appends',
+    applyReplaceSteps('photo', [insert({ text: '!', at: 'after', position: 99 })]),
+    'photo!',
+  );
+  check(
+    'the extension stays last',
+    applyReplaceSteps('photo.jpg', [insert({ text: 'PRE-' })]),
+    'PRE-photo.jpg',
+  );
+  check(
+    'a paused insert does nothing',
+    applyReplaceSteps('photo', [{ ...newInsertStep(), text: 'X', disabled: true }]),
+    'photo',
+  );
+  check('blank text is not a rule', cleanSteps([insert()]).length, 0);
+  check('an insert step needs no find text', firstStepProblem([insert({ text: 'X' })]), null);
+  check('the summary describes a prefix', describeStep(insert({ text: 'PRE-' })), 'Start with "PRE-"');
+  check(
+    'the summary describes a suffix',
+    describeStep(insert({ text: ' - v2', at: 'end' })),
+    'End with " - v2"',
+  );
+  check(
+    'the summary describes a position',
+    describeStep(insert({ text: 'X', at: 'after', position: 4 })),
+    'Insert "X" after 4',
+  );
+  check(
+    'counting and inserting run in order',
+    applyReplaceSteps('photo', [counter(), insert({ text: 'X', at: 'end' })], { index: 0 }),
+    '01 - photoX',
+  );
+  check(
+    'folders can take an insert',
+    applyReplaceSteps('Chapter 1', [insert({ text: 'v2 ' })], { directory: true }),
+    'v2 Chapter 1',
+  );
+
   const hashInfer = Renamer.inferRule(
     [{ current: 'Chapter 1_bb5ec6', desired: 'Chapter 1' }],
     'pattern',
@@ -1397,6 +1564,10 @@ async function main() {
             { kind: 'case', find: '', regex: false, mode: 'upper' },
             { kind: 'case', find: 'x', regex: false, mode: 'sideways' },
             { kind: 'extension', from: '.jpeg', to: 'jpg' },
+            { kind: 'whitespace' },
+            { kind: 'strip', characters: '._', replace: ' ' },
+            { kind: 'insert', text: 'PRE-', at: 'after', position: 999999999 },
+            { kind: 'insert', text: 'X', at: 'sideways', position: -3 },
           ],
           stepsSource: 'typed',
         },
@@ -1439,6 +1610,24 @@ async function main() {
     'an extension step survives a save',
     numberedDoc.lastSession?.rule.files.steps[4],
     { kind: 'extension', from: '.jpeg', to: 'jpg' },
+  );
+  check('a whitespace step survives a save', numberedDoc.lastSession?.rule.files.steps[5], {
+    kind: 'whitespace',
+  });
+  check('a removal step survives a save', numberedDoc.lastSession?.rule.files.steps[6], {
+    kind: 'strip',
+    characters: '._',
+    replace: ' ',
+  });
+  check(
+    'an insert position is clamped',
+    numberedDoc.lastSession?.rule.files.steps[7],
+    { kind: 'insert', text: 'PRE-', at: 'after', position: 999999 },
+  );
+  check(
+    'an unknown insert position falls back to the start',
+    numberedDoc.lastSession?.rule.files.steps[8],
+    { kind: 'insert', text: 'X', at: 'start', position: 0 },
   );
 
   const junkSession = sanitizeSettings({

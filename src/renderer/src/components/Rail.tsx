@@ -4,12 +4,14 @@ import type {
   DepthMode,
   DepthSource,
   ExtensionStep,
+  InsertStep,
   ItemScope,
   NumberingStep,
   ReplaceStep,
   ReplaceTextStep,
   RuleType,
   SmartRuleRequest,
+  StripStep,
   VerificationLevel,
 } from '../../../shared/types';
 import type { Preset } from '../../../shared/settings';
@@ -25,7 +27,10 @@ import {
   moveStep,
   newCaseStep,
   newExtensionStep,
+  newInsertStep,
   newNumberingStep,
+  newStripStep,
+  newWhitespaceStep,
   splitExtension,
 } from '../../../shared/replace';
 import {
@@ -194,7 +199,9 @@ export function Rail({
       | Partial<ReplaceTextStep>
       | Partial<NumberingStep>
       | Partial<CaseStep>
-      | Partial<ExtensionStep>,
+      | Partial<ExtensionStep>
+      | Partial<StripStep>
+      | Partial<InsertStep>,
   ) => {
     onSlot({
       steps: slot.steps.map((step, i) =>
@@ -529,7 +536,11 @@ export function Rail({
                         ? 'step-line step-number'
                         : step.kind === 'case'
                           ? 'step-line step-case'
-                          : 'step-line'
+                          : step.kind === 'insert'
+                            ? 'step-line step-insert'
+                            : step.kind === 'whitespace'
+                              ? 'step-line step-note'
+                              : 'step-line'
                     }
                   >
                     {step.kind === 'number' ? (
@@ -654,6 +665,91 @@ export function Rail({
                           onChange={(event) => setStep(index, { to: event.target.value })}
                         />
                       </>
+                    ) : step.kind === 'whitespace' ? (
+                      <span className="step-static">Trim ends · collapse repeated spaces</span>
+                    ) : step.kind === 'strip' ? (
+                      <>
+                        <input
+                          className="field"
+                          value={step.characters}
+                          disabled={busy}
+                          spellCheck={false}
+                          aria-label={`Step ${index + 1} characters`}
+                          placeholder="characters to remove"
+                          onChange={(event) =>
+                            setStep(index, { characters: event.target.value })
+                          }
+                        />
+                        <span className="arrow" aria-hidden="true">
+                          →
+                        </span>
+                        <input
+                          className="field"
+                          value={step.replace}
+                          disabled={busy}
+                          spellCheck={false}
+                          aria-label={`Step ${index + 1} replacement`}
+                          placeholder="(remove)"
+                          onChange={(event) => setStep(index, { replace: event.target.value })}
+                        />
+                      </>
+                    ) : step.kind === 'insert' ? (
+                      <>
+                        <input
+                          className="field step-text"
+                          value={step.text}
+                          disabled={busy}
+                          spellCheck={false}
+                          aria-label={`Step ${index + 1} text`}
+                          placeholder="Text to insert"
+                          onChange={(event) => setStep(index, { text: event.target.value })}
+                        />
+                        <select
+                          className="field"
+                          value={step.at}
+                          disabled={busy}
+                          aria-label={`Step ${index + 1} insert at`}
+                          onChange={(event) =>
+                            setStep(index, {
+                              at:
+                                event.target.value === 'end'
+                                  ? 'end'
+                                  : event.target.value === 'after'
+                                    ? 'after'
+                                    : 'start',
+                            })
+                          }
+                        >
+                          <option value="start">Start</option>
+                          <option value="end">End</option>
+                          <option value="after">After</option>
+                        </select>
+                        {step.at === 'after' && (
+                          <label className="step-mini">
+                            chars
+                            <input
+                              className="field"
+                              type="number"
+                              min={0}
+                              max={MAX_START}
+                              value={step.position}
+                              disabled={busy}
+                              aria-label={`Step ${index + 1} after`}
+                              onChange={(event) => {
+                                const value = Number(event.target.value);
+                                if (Number.isFinite(value)) {
+                                  setStep(index, {
+                                    position: Math.max(
+                                      0,
+                                      Math.min(MAX_START, Math.trunc(value)),
+                                    ),
+                                  });
+                                }
+                              }}
+                            />
+                          </label>
+                        )}
+                      </>
                     ) : (
                       <>
                         <input
@@ -681,7 +777,9 @@ export function Rail({
                     )}
                   </div>
                   <div className="step-tools">
-                    {step.kind !== 'number' && step.kind !== 'extension' && (
+                    {(step.kind === undefined ||
+                      step.kind === 'replace' ||
+                      step.kind === 'case') && (
                       <button
                         type="button"
                         className="chip"
@@ -793,6 +891,51 @@ export function Rail({
                   <PlusIcon /> Add extension
                 </button>
               )}
+              <button
+                type="button"
+                className="add"
+                disabled={busy}
+                title="Trim the ends and collapse repeated spaces"
+                onClick={() =>
+                  onSlot({
+                    steps: [...slot.steps, newWhitespaceStep()],
+                    stepsSource: 'typed',
+                    inferProblem: null,
+                  })
+                }
+              >
+                <PlusIcon /> Add whitespace
+              </button>
+              <button
+                type="button"
+                className="add"
+                disabled={busy}
+                title="Remove chosen characters, or turn them into something else"
+                onClick={() =>
+                  onSlot({
+                    steps: [...slot.steps, newStripStep()],
+                    stepsSource: 'typed',
+                    inferProblem: null,
+                  })
+                }
+              >
+                <PlusIcon /> Add removal
+              </button>
+              <button
+                type="button"
+                className="add"
+                disabled={busy}
+                title="Put text at the start, the end, or after a character count"
+                onClick={() =>
+                  onSlot({
+                    steps: [...slot.steps, newInsertStep()],
+                    stepsSource: 'typed',
+                    inferProblem: null,
+                  })
+                }
+              >
+                <PlusIcon /> Add insert
+              </button>
             </div>
 
             {stepProblem && (

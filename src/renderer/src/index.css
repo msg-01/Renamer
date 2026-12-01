@@ -733,6 +733,25 @@ header {
   font-family: var(--mono);
   font-size: 10.5px;
 }
+.step-line.step-insert {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 5px;
+}
+.step-line.step-insert .field {
+  width: auto;
+}
+.step-line.step-insert .step-text {
+  flex: 1 1 90px;
+}
+.step-line.step-note {
+  grid-template-columns: 1fr;
+}
+.step-static {
+  font-size: 10.5px;
+  color: var(--muted);
+  padding: 4px 1px;
+}
 .step-mini {
   display: inline-flex;
   align-items: center;
