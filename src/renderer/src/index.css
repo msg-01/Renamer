@@ -1417,10 +1417,23 @@ tbody tr:hover .arrow-cell {
 }
 
 /* Compact density: more rows on screen for big libraries. The header keeps
-   the same height as the rows so the sticky column line stays aligned. */
+   the same height as the rows so the sticky column line stays aligned, and
+   every view honours it - the setting is global, so a view that ignored it
+   would make the button look broken. */
 .sheet.compact .trow,
 .sheet.compact .tree-head {
   height: 24px;
+}
+.sheet.compact td {
+  height: 30px;
+}
+.sheet.compact .drow {
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+.sheet.compact .prow {
+  padding-top: 4px;
+  padding-bottom: 4px;
 }
 
 .tcell-check {

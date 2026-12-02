@@ -2300,6 +2300,21 @@ async function main() {
     await evaluate(cdp, `document.querySelector('.trow')?.getBoundingClientRect().height`),
     24,
   );
+  // The setting is global, so every view must honour it.
+  const tab = (label) =>
+    `[...document.querySelectorAll('[role="tab"]')].find((b) => b.textContent.trim() === ${JSON.stringify(label)})?.click()`;
+  await evaluate(cdp, tab('List'));
+  await sleep(200);
+  // List rows carry two lines of text, so the compact height is content-bound
+  // rather than the tree's exact 24px; what matters is that it really shrinks.
+  check(
+    'list rows shrink too',
+    await evaluate(
+      cdp,
+      `document.querySelector('tbody td')?.getBoundingClientRect().height < 42`,
+    ),
+    true,
+  );
   check(
     'the choice is stored',
     await evaluate(cdp, `window.renamer.loadSettings().then((s) => s.density)`),
@@ -2312,6 +2327,13 @@ async function main() {
     await evaluate(cdp, `window.renamer.loadSettings().then((s) => s.density)`),
     'comfortable',
   );
+  check(
+    'list rows return to comfortable',
+    await evaluate(cdp, `document.querySelector('tbody td')?.getBoundingClientRect().height`),
+    42,
+  );
+  await evaluate(cdp, tab('Tree'));
+  await sleep(200);
 
   console.log('\n=== the Stop button aborts a long scan ===');
 
@@ -2414,6 +2436,62 @@ async function main() {
   );
   const mountedAfter = await evaluate(cdp, `document.querySelectorAll('.trow').length`);
   check('the window stays bounded while scrolled', mountedAfter < 200, true);
+
+  // A view switch shares one scroller: the new view must adopt its position,
+  // not render a window around a stale one (which looks like a blank preview).
+  await evaluate(cdp, tab('List'));
+  await sleep(300);
+  check(
+    'switching views after scrolling keeps rows in view',
+    await evaluate(
+      cdp,
+      `(() => {
+        const sheet = document.querySelector('.sheet').getBoundingClientRect();
+        return [...document.querySelectorAll('tbody tr')].some((tr) => {
+          const r = tr.getBoundingClientRect();
+          return r.height > 0 && r.bottom > sheet.top && r.top < sheet.bottom;
+        });
+      })()`,
+    ),
+    true,
+  );
+
+  // A filter can shrink 1,200 rows to one while the user is scrolled deep;
+  // the window must clamp to the row set instead of mounting nothing.
+  await evaluate(cdp, setFilterText('Chapter 0_a1b2c3'));
+  await sleep(400);
+  check(
+    'a filter that shrinks the list still shows its row',
+    await evaluate(
+      cdp,
+      `(() => {
+        const sheet = document.querySelector('.sheet').getBoundingClientRect();
+        return [...document.querySelectorAll('tbody tr')].some((tr) => {
+          const r = tr.getBoundingClientRect();
+          return r.height > 0 && r.bottom > sheet.top && r.top < sheet.bottom;
+        });
+      })()`,
+    ),
+    true,
+  );
+  await evaluate(cdp, setFilterText(''));
+  await sleep(300);
+
+  // A view first mounted while the filter hides everything used to stay
+  // capped at the 24-row first paint once rows returned; the layout-effect
+  // measurement must recover the real window.
+  await evaluate(cdp, setFilterText('zzz-no-match'));
+  await evaluate(cdp, tab('Diff'));
+  await sleep(200);
+  await evaluate(cdp, setFilterText(''));
+  await sleep(400);
+  check(
+    'a view first mounted empty recovers its window',
+    await evaluate(cdp, `document.querySelectorAll('.drow').length > 24`),
+    true,
+  );
+  await evaluate(cdp, tab('Tree'));
+  await sleep(200);
 
   const errors = cdp.events.filter(
     (event) =>

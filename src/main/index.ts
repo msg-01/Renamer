@@ -40,8 +40,13 @@ const currentDir = fileURLToPath(new URL('.', import.meta.url));
  */
 const approvedRoots = new Set<string>();
 
-/** Cancel flags for in-flight scans, keyed by the renderer's scan id. */
-const activeScans = new Map<number, () => void>();
+/**
+ * Cancel flags for in-flight scans, keyed by sender and the renderer's scan
+ * id. Scoping by sender keeps one window's ids from colliding with another's
+ * (or with a reloaded renderer that restarted its counter at zero).
+ */
+const activeScans = new Map<string, () => void>();
+const scanKey = (senderId: number, scanId: number) => `${senderId}:${scanId}`;
 
 const errorMessage = (cause: unknown): string =>
   cause instanceof Error ? cause.message : String(cause);
@@ -294,7 +299,7 @@ function registerIpc(settingsStore: SettingsStore): void {
     return result.filePaths[0];
   });
 
-  ipcMain.handle('fs:scan', async (_event, request: ScanRequest): Promise<ScanResult> => {
+  ipcMain.handle('fs:scan', async (event, request: ScanRequest): Promise<ScanResult> => {
     const empty = (error: string): ScanResult => ({
       rootPath: request?.rootPath ?? '',
       items: [],
@@ -305,13 +310,21 @@ function registerIpc(settingsStore: SettingsStore): void {
 
     // The renderer cancels a scan by id: a newer scan stops the older one, and
     // the Stop button stops the current one. The flag is a plain closure over
-    // a boolean; the traversal polls it between entries.
+    // a boolean; the traversal polls it between entries. The entry is scoped
+    // to this sender and removed only if it is still ours - a finishing old
+    // scan must not delete a newer scan's flag.
     const scanId = request?.scanId;
+    const key =
+      typeof scanId === 'number' && Number.isFinite(scanId)
+        ? scanKey(event.sender.id, scanId)
+        : null;
     let stopped = false;
-    if (typeof scanId === 'number' && Number.isFinite(scanId)) {
-      activeScans.set(scanId, () => {
+    let cancel: (() => void) | null = null;
+    if (key) {
+      cancel = () => {
         stopped = true;
-      });
+      };
+      activeScans.set(key, cancel);
     }
 
     try {
@@ -351,14 +364,16 @@ function registerIpc(settingsStore: SettingsStore): void {
       }
       return empty(errorMessage(cause));
     } finally {
-      if (typeof scanId === 'number' && Number.isFinite(scanId)) activeScans.delete(scanId);
+      if (key && activeScans.get(key) === cancel) activeScans.delete(key);
     }
   });
 
   // Fire-and-forget: the renderer never waits for the cancellation itself,
-  // only for the cancelled scan's own response.
-  ipcMain.on('scan:cancel', (_event, scanId: number) => {
-    if (typeof scanId === 'number' && Number.isFinite(scanId)) activeScans.get(scanId)?.();
+  // only for the cancelled scan's own response. A sender can only cancel its
+  // own scans.
+  ipcMain.on('scan:cancel', (event, scanId: number) => {
+    if (typeof scanId !== 'number' || !Number.isFinite(scanId)) return;
+    activeScans.get(scanKey(event.sender.id, scanId))?.();
   });
 
   /**

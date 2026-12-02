@@ -206,7 +206,8 @@ export default function App() {
         // half-tree would look like the folder really looks like that.
         if (result.cancelled) {
           setBusy(null);
-          setNotice({ kind: 'warn', text: 'Scan stopped. The preview shows the last completed scan.' });
+          // True whether or not a preview exists: nothing was painted over.
+          setNotice({ kind: 'warn', text: 'Scan stopped. The preview was left untouched.' });
           return null;
         }
 
@@ -1276,6 +1277,7 @@ export default function App() {
 
                 <div className={`sheet${density === 'compact' ? ' compact' : ''}`}>
                   <PreviewViews
+                    density={density}
                     view={view}
                     tree={tree}
                     targets={targets}

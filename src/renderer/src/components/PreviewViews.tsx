@@ -1,4 +1,4 @@
-import { useMemo, useRef } from 'react';
+import { useMemo } from 'react';
 import type { RenameItem } from '../../../shared/types';
 import { withinDepth } from '../../../shared/depth';
 import { Box } from './Box';
@@ -107,12 +107,15 @@ export function PreviewViews({
   onEdit,
   onSetMany,
   emptyNote,
+  density,
 }: {
   view: ViewMode;
   tree: TreeNode[];
   targets: RenameItem[];
   outliers: RenameItem[];
   inline: boolean;
+  /** Row height preference; the virtualizer re-measures when it changes. */
+  density: 'comfortable' | 'compact';
   plan: Plan;
   stats: Map<string, TreeStats>;
   expanded: Set<string>;
@@ -137,10 +140,14 @@ export function PreviewViews({
 
   // One window per view; only the mounted view's ref ever attaches, so the
   // others stay dormant. Hooks cannot be conditional, the views are.
-  const treeWindow = useWindowedRange(treeRows.length, '.trow');
-  const listWindow = useWindowedRange(flatRows.length, "tbody tr:not([aria-hidden='true'])");
-  const diffWindow = useWindowedRange(flatRows.length, '.drow');
-  const pathsWindow = useWindowedRange(flatRows.length, '.prow');
+  const treeWindow = useWindowedRange(treeRows.length, '.trow', density);
+  const listWindow = useWindowedRange(
+    flatRows.length,
+    "tbody tr:not([aria-hidden='true'])",
+    density,
+  );
+  const diffWindow = useWindowedRange(flatRows.length, '.drow', density);
+  const pathsWindow = useWindowedRange(flatRows.length, '.prow', density);
 
   /** Everything the header box and "select all" act on in this view. */
   const headerTargets = useMemo(() => {
@@ -408,7 +415,7 @@ export function PreviewViews({
                 </tr>
               );
             })}
-            {listWindow.end < flatRows.length && (
+            {listWindow.rowHeight > 0 && listWindow.end < flatRows.length && (
               <tr
                 aria-hidden="true"
                 style={{ height: (flatRows.length - listWindow.end) * listWindow.rowHeight }}
