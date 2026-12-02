@@ -119,8 +119,8 @@ npm run dist       # NSIS installer + portable exe -> release/
 ## Publishing a release
 
 ```powershell
-git tag v0.3.0
-git push origin v0.3.0
+git tag v0.4.0
+git push origin v0.4.0
 ```
 
 `.github/workflows/release.yml` typechecks, runs the engine tests, builds the
