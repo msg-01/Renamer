@@ -1,11 +1,10 @@
-import { useMemo } from 'react';
+import { useMemo, useRef } from 'react';
 import type { RenameItem } from '../../../shared/types';
 import { withinDepth } from '../../../shared/depth';
 import { Box } from './Box';
 import { ChevronIcon, FileIcon, FolderIcon } from './Icons';
 import { InlineName } from './InlineName';
 import {
-  MAX_ROWS,
   boxState,
   flattenTree,
   isTarget,
@@ -16,6 +15,7 @@ import {
   type TreeNode,
 } from '../lib/preview';
 import { diffName } from '../lib/format';
+import { useWindowedRange } from '../lib/virtual';
 
 export type ViewMode = 'list' | 'tree' | 'diff' | 'paths';
 
@@ -135,6 +135,13 @@ export function PreviewViews({
     );
   }, [targets, outliers, inline]);
 
+  // One window per view; only the mounted view's ref ever attaches, so the
+  // others stay dormant. Hooks cannot be conditional, the views are.
+  const treeWindow = useWindowedRange(treeRows.length, '.trow');
+  const listWindow = useWindowedRange(flatRows.length, "tbody tr:not([aria-hidden='true'])");
+  const diffWindow = useWindowedRange(flatRows.length, '.drow');
+  const pathsWindow = useWindowedRange(flatRows.length, '.prow');
+
   /** Everything the header box and "select all" act on in this view. */
   const headerTargets = useMemo(() => {
     if (view === 'tree') {
@@ -166,17 +173,9 @@ export function PreviewViews({
     return map;
   }, [tree]);
 
-  const capNote =
-    (view === 'tree' ? treeRows.length : flatRows.length) > MAX_ROWS ? (
-      <p className="sheet-note">
-        Showing the first {MAX_ROWS.toLocaleString()} of{' '}
-        {(view === 'tree' ? treeRows.length : flatRows.length).toLocaleString()} rows. Use the
-        filter to narrow the list; Rename uses everything you have ticked.
-      </p>
-    ) : null;
-
   if (view === 'tree') {
-    const rows = treeRows.slice(0, MAX_ROWS);
+    const rows = treeRows.slice(treeWindow.start, treeWindow.end);
+    const { rowHeight } = treeWindow;
 
     return (
       <>
@@ -198,7 +197,10 @@ export function PreviewViews({
         {rows.length === 0 ? (
           <div className="sheet-empty">{emptyNote ?? 'Nothing to show.'}</div>
         ) : (
-          <div className="tree" role="tree">
+          <div className="tree" role="tree" ref={treeWindow.rowsRef}>
+            {treeWindow.start > 0 && (
+              <div aria-hidden="true" style={{ height: treeWindow.start * rowHeight }} />
+            )}
             {rows.map(({ node }) => {
               const item = node.item;
               const target = item !== null && isTarget(item, plan);
@@ -321,9 +323,14 @@ export function PreviewViews({
                 </div>
               );
             })}
+            {treeWindow.end < treeRows.length && (
+              <div
+                aria-hidden="true"
+                style={{ height: (treeRows.length - treeWindow.end) * rowHeight }}
+              />
+            )}
           </div>
         )}
-        {capNote}
       </>
     );
   }
@@ -348,8 +355,13 @@ export function PreviewViews({
               <th className="state-col">State</th>
             </tr>
           </thead>
-          <tbody>
-            {flatRows.slice(0, MAX_ROWS).map((item) => {
+          <tbody ref={listWindow.rowsRef}>
+            {listWindow.start > 0 && (
+              <tr aria-hidden="true" style={{ height: listWindow.start * listWindow.rowHeight }}>
+                <td colSpan={5} />
+              </tr>
+            )}
+            {flatRows.slice(listWindow.start, listWindow.end).map((item) => {
               const target = isTarget(item, plan);
               const selected = plan.selected.has(item.oldPath);
 
@@ -396,10 +408,17 @@ export function PreviewViews({
                 </tr>
               );
             })}
+            {listWindow.end < flatRows.length && (
+              <tr
+                aria-hidden="true"
+                style={{ height: (flatRows.length - listWindow.end) * listWindow.rowHeight }}
+              >
+                <td colSpan={5} />
+              </tr>
+            )}
           </tbody>
         </table>
         {flatRows.length === 0 && <div className="sheet-empty">{emptyNote ?? 'Nothing to show.'}</div>}
-        {capNote}
       </>
     );
   }
@@ -407,7 +426,11 @@ export function PreviewViews({
   if (view === 'diff') {
     return (
       <>
-        {flatRows.slice(0, MAX_ROWS).map((item) => {
+        <div ref={diffWindow.rowsRef}>
+          {diffWindow.start > 0 && (
+            <div aria-hidden="true" style={{ height: diffWindow.start * diffWindow.rowHeight }} />
+          )}
+          {flatRows.slice(diffWindow.start, diffWindow.end).map((item) => {
           const target = isTarget(item, plan);
           const selected = plan.selected.has(item.oldPath);
           const d = diffName(item.oldName, item.newName);
@@ -458,15 +481,25 @@ export function PreviewViews({
             </div>
           );
         })}
+        {diffWindow.end < flatRows.length && (
+            <div
+              aria-hidden="true"
+              style={{ height: (flatRows.length - diffWindow.end) * diffWindow.rowHeight }}
+            />
+          )}
+        </div>
         {flatRows.length === 0 && <div className="sheet-empty">{emptyNote ?? 'Nothing to show.'}</div>}
-        {capNote}
       </>
     );
   }
 
   return (
     <>
-      {flatRows.slice(0, MAX_ROWS).map((item) => {
+      <div ref={pathsWindow.rowsRef}>
+        {pathsWindow.start > 0 && (
+          <div aria-hidden="true" style={{ height: pathsWindow.start * pathsWindow.rowHeight }} />
+        )}
+        {flatRows.slice(pathsWindow.start, pathsWindow.end).map((item) => {
         const target = isTarget(item, plan);
         const selected = plan.selected.has(item.oldPath);
         const row = chainByPath.get(item.oldPath);
@@ -541,8 +574,14 @@ export function PreviewViews({
           </div>
         );
       })}
+        {pathsWindow.end < flatRows.length && (
+          <div
+            aria-hidden="true"
+            style={{ height: (flatRows.length - pathsWindow.end) * pathsWindow.rowHeight }}
+          />
+        )}
+      </div>
       {flatRows.length === 0 && <div className="sheet-empty">{emptyNote ?? 'Nothing to show.'}</div>}
-      {capNote}
     </>
   );
 }

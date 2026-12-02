@@ -266,6 +266,10 @@ async function main() {
   const cdp = await connect(target.webSocketDebuggerUrl);
   await cdp.send('Runtime.enable');
   await cdp.send('Log.enable');
+  // A hidden window renders no frames, and Chromium dispatches scroll events
+  // on frames - the virtualization section would never see one. Show it.
+  await cdp.send('Page.enable');
+  await cdp.send('Page.bringToFront');
 
   if (!(await waitFor(cdp, `Boolean(document.querySelector('.rail'))`))) {
     throw new Error('The interface never mounted');
@@ -2360,6 +2364,56 @@ async function main() {
     await waitFor(cdp, `!!${barButton('Rescan')}`),
     true,
   );
+
+  console.log('\n=== row virtualization mounts only what is visible ===');
+
+  // The Big Library from the Stop section is still there: 1200 folders plus
+  // the small library. A full rescan must not mount them all.
+  await evaluate(cdp, `${barButton('Rescan')}?.click()`);
+  check(
+    'the big scan finishes',
+    await waitFor(
+      cdp,
+      `[...document.querySelectorAll('.bar-right button')].some((b) => b.textContent.trim() === 'Rescan')`,
+    ),
+    true,
+  );
+  await sleep(300);
+  const mounted = await evaluate(cdp, `document.querySelectorAll('.trow').length`);
+  check('only a window of rows is mounted', mounted < 200, true);
+  check(
+    'the window is big enough to fill the viewport',
+    mounted > 5,
+    true,
+  );
+  check(
+    'the last folder is not mounted yet',
+    await evaluate(
+      cdp,
+      `[...document.querySelectorAll('.tname')].every((el) => !el.textContent.includes('1199'))`,
+    ),
+    true,
+  );
+
+  // Chromium dispatches scroll events on rendering frames, and a minimized
+  // window renders none - so the scroll is driven by hand: set the position,
+  // then fire the same event a real scroll would. The handler, window math
+  // and spacer rendering are all still the app's own.
+  await evaluate(
+    cdp,
+    `(() => { const s = document.querySelector('.sheet'); s.scrollTop = 999999; s.dispatchEvent(new Event('scroll')); return s.scrollTop; })()`,
+  );
+  await sleep(400);
+  check(
+    'scrolling to the bottom mounts the last folder',
+    await waitFor(
+      cdp,
+      `[...document.querySelectorAll('.tname')].some((el) => el.textContent.includes('1199'))`,
+    ),
+    true,
+  );
+  const mountedAfter = await evaluate(cdp, `document.querySelectorAll('.trow').length`);
+  check('the window stays bounded while scrolled', mountedAfter < 200, true);
 
   const errors = cdp.events.filter(
     (event) =>

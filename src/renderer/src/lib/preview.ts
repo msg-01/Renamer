@@ -1,9 +1,6 @@
 import type { DepthMode, RenameItem } from '../../../shared/types';
 import { withinDepth } from '../../../shared/depth';
 
-/** Rendering 70k DOM rows would freeze the window; every view is capped. */
-export const MAX_ROWS = 400;
-
 export type BoxState = 'on' | 'off' | 'part';
 
 export interface TreeNode {
