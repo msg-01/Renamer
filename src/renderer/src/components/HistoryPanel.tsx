@@ -1,6 +1,70 @@
-import { useState } from 'react';
-import type { RenameItem, RunInfo } from '../../../shared/types';
+import { useRef, useState } from 'react';
+import type { RevertPlan, RevertPlanRow, RunInfo } from '../../../shared/types';
 import { count, shortDate } from '../lib/format';
+import { useWindowedRange } from '../lib/virtual';
+
+/** The file name at the end of a path, without importing `node:path`. */
+const nameOf = (target: string): string =>
+  target.slice(Math.max(target.lastIndexOf('\\'), target.lastIndexOf('/')) + 1);
+
+/**
+ * One virtualized list of revert rows. Journals can hold thousands of rows,
+ * so only the visible slice is mounted; selection lives in the parent, which
+ * is what makes a row outside the window still revertable.
+ */
+function RevertList({
+  rows,
+  selected,
+  busy,
+  onToggle,
+}: {
+  rows: RevertPlanRow[];
+  selected: Set<string>;
+  busy: boolean;
+  onToggle: (key: string) => void;
+}) {
+  const { start, end, rowHeight, rowsRef } = useWindowedRange(rows.length, 'li.rrow', 'history');
+  const slice = rows.slice(start, end);
+
+  return (
+    <div ref={rowsRef} className="rrows">
+      {start > 0 && rowHeight > 0 && (
+        <div style={{ height: start * rowHeight }} aria-hidden="true" />
+      )}
+      <ul className="hist-names">
+        {slice.map((row) => (
+          <li key={row.key} className="rrow">
+            <input
+              type="checkbox"
+              className="box"
+              checked={selected.has(row.key)}
+              disabled={busy || Boolean(row.blocked)}
+              aria-label={`Select ${nameOf(row.currentPath)}`}
+              onChange={() => onToggle(row.key)}
+            />
+            <span className="from" title={row.currentPath}>
+              {nameOf(row.currentPath)}
+            </span>
+            <span className="sep">→</span>
+            <span className="to" title={row.restoreName}>
+              {row.restoreName}
+            </span>
+            {row.status === 'PENDING' && <span className="warn"> interrupted</span>}
+            {row.blocked && (
+              <span className="bad" title={row.blocked}>
+                {' '}
+                {row.blocked}
+              </span>
+            )}
+          </li>
+        ))}
+      </ul>
+      {end < rows.length && rowHeight > 0 && (
+        <div style={{ height: (rows.length - end) * rowHeight }} aria-hidden="true" />
+      )}
+    </div>
+  );
+}
 
 export function HistoryPanel({
   runs,
@@ -8,34 +72,59 @@ export function HistoryPanel({
   busy,
   onRefresh,
   onRevert,
-  readRun,
+  previewRevert,
 }: {
   runs: RunInfo[];
   loading: boolean;
   busy: boolean;
   onRefresh: () => void;
-  onRevert: (run: RunInfo) => void;
-  readRun: (logPath: string) => Promise<RenameItem[]>;
+  onRevert: (run: RunInfo, only: string[]) => void;
+  previewRevert: (logPath: string) => Promise<RevertPlan>;
 }) {
   const [expanded, setExpanded] = useState<string | null>(null);
-  const [rows, setRows] = useState<RenameItem[]>([]);
-  const [rowsLoading, setRowsLoading] = useState(false);
+  const [plan, setPlan] = useState<RevertPlan | null>(null);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [planLoading, setPlanLoading] = useState(false);
+  /** A slow preview for a run the user already closed must not reappear. */
+  const ticket = useRef(0);
 
   const toggle = async (run: RunInfo) => {
+    const mine = ++ticket.current;
+
     if (expanded === run.logPath) {
       setExpanded(null);
+      setPlan(null);
+      setSelected(new Set());
       return;
     }
 
     setExpanded(run.logPath);
-    setRows([]);
-    setRowsLoading(true);
+    setPlan(null);
+    setSelected(new Set());
+    setPlanLoading(true);
     try {
-      setRows(await readRun(run.logPath));
+      const next = await previewRevert(run.logPath);
+      if (mine !== ticket.current) return;
+      setPlan(next);
+      setSelected(new Set(next.rows.filter((row) => !row.blocked).map((row) => row.key)));
     } finally {
-      setRowsLoading(false);
+      if (mine === ticket.current) setPlanLoading(false);
     }
   };
+
+  const toggleRow = (key: string) => {
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const rows = plan?.rows ?? [];
+  const confirmed = rows.filter((row) => row.status === 'OK');
+  const interrupted = rows.filter((row) => row.status === 'PENDING');
+  const selectable = rows.filter((row) => !row.blocked);
 
   return (
     <>
@@ -63,10 +152,6 @@ export function HistoryPanel({
           {runs.map((run) => {
             const isOpen = expanded === run.logPath;
             const canRevert = run.renamedCount + run.pendingCount > 0;
-
-            const confirmed = rows.filter((row) => row.status === 'OK');
-            const interrupted = rows.filter((row) => row.status === 'PENDING');
-            const total = confirmed.length + interrupted.length;
 
             return (
               <li key={run.logPath}>
@@ -97,33 +182,26 @@ export function HistoryPanel({
 
                 {isOpen && (
                   <div className="hist-preview">
-                    {rowsLoading ? (
+                    {planLoading ? (
                       <p className="hist-note">Reading journal…</p>
-                    ) : total === 0 ? (
-                      <p className="hist-note">Nothing in this run can be reverted.</p>
+                    ) : rows.length === 0 ? (
+                      <p className="hist-note">
+                        Nothing in this run can be reverted
+                        {plan && plan.missing > 0
+                          ? ` — ${count(plan.missing)} interrupted row(s) never landed.`
+                          : '.'}
+                      </p>
                     ) : (
                       <>
                         {confirmed.length > 0 && (
                           <>
                             <h3>These will be renamed back · {count(confirmed.length)}</h3>
-                            <ul className="hist-names">
-                              {confirmed.slice(0, 100).map((row) => (
-                                <li key={row.oldPath}>
-                                  <span className="from" title={row.oldPath}>
-                                    {row.newName}
-                                  </span>
-                                  <span className="sep">→</span>
-                                  <span className="to" title={row.newName}>
-                                    {row.oldName}
-                                  </span>
-                                </li>
-                              ))}
-                            </ul>
-                            {confirmed.length > 100 && (
-                              <p className="hist-note">
-                                Showing the first 100 of {count(confirmed.length)} rows.
-                              </p>
-                            )}
+                            <RevertList
+                              rows={confirmed}
+                              selected={selected}
+                              busy={busy}
+                              onToggle={toggleRow}
+                            />
                           </>
                         )}
 
@@ -136,34 +214,50 @@ export function HistoryPanel({
                               This run stopped before it finished. Only rows still sitting at
                               their planned new name are moved back; the rest are left alone.
                             </p>
-                            <ul className="hist-names">
-                              {interrupted.slice(0, 50).map((row) => (
-                                <li key={row.oldPath}>
-                                  <span className="from" title={row.oldPath}>
-                                    {row.newName}
-                                  </span>
-                                  <span className="sep">→</span>
-                                  <span className="to" title={row.newName}>
-                                    {row.oldName}
-                                  </span>
-                                </li>
-                              ))}
-                            </ul>
+                            <RevertList
+                              rows={interrupted}
+                              selected={selected}
+                              busy={busy}
+                              onToggle={toggleRow}
+                            />
                           </>
+                        )}
+
+                        {plan && plan.missing > 0 && (
+                          <p className="hist-note">
+                            {count(plan.missing)} interrupted row(s) never landed and are not
+                            listed.
+                          </p>
                         )}
 
                         <div className="hist-actions">
                           <button
                             type="button"
+                            className="quiet"
+                            disabled={busy || selectable.length === 0}
+                            onClick={() => setSelected(new Set(selectable.map((row) => row.key)))}
+                          >
+                            Select all
+                          </button>
+                          <button
+                            type="button"
+                            className="quiet"
+                            disabled={busy || selected.size === 0}
+                            onClick={() => setSelected(new Set())}
+                          >
+                            Clear
+                          </button>
+                          <button
+                            type="button"
                             className="primary"
-                            disabled={busy}
-                            onClick={() => onRevert(run)}
+                            disabled={busy || selected.size === 0}
+                            onClick={() => onRevert(run, Array.from(selected))}
                           >
                             {busy
                               ? 'Reverting…'
-                              : confirmed.length > 0
-                                ? `Revert ${count(confirmed.length)} renames`
-                                : `Recover ${count(interrupted.length)} interrupted rows`}
+                              : `Revert ${count(selected.size)} selected ${
+                                  selected.size === 1 ? 'row' : 'rows'
+                                }`}
                           </button>
                         </div>
                       </>

@@ -59,6 +59,12 @@ export interface AppSettings {
   presets: Preset[];
   /** Row height in the preview. Comfortable is the default. */
   density: 'comfortable' | 'compact';
+  /**
+   * Names the scan must never offer to rename. The built-in list (recycle bin,
+   * system folders, the journal folder) is always on; these are the user's
+   * additions. Matched case-insensitively, like the built-ins.
+   */
+  protectedNames: string[];
 }
 
 export const DEFAULT_RULE_PATTERN = '^(?<base>.+)_[0-9a-f]{6}$';
@@ -90,6 +96,7 @@ export function defaultSettings(): AppSettings {
     recentFolders: [],
     presets: [],
     density: 'comfortable',
+    protectedNames: [],
   };
 }
 
@@ -105,6 +112,7 @@ const MAX_EXAMPLES = 10;
 const MAX_STEPS = 20;
 const MAX_RECENT = 10;
 const MAX_PRESETS = 50;
+const MAX_PROTECTED = 100;
 const MAX_NAME = 80;
 const MAX_PATH = 1024;
 
@@ -264,6 +272,28 @@ function sanitizeRecent(raw: unknown): string[] {
   return out;
 }
 
+/**
+ * The user's protected names, trimmed and deduplicated case-insensitively.
+ * An entry that cannot be a Windows name is dropped: it could never match an
+ * entry on disk, and keeping it would make the list look meaningful when it is
+ * not.
+ */
+function sanitizeProtected(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    const value = asString(entry, MAX_NAME).trim();
+    if (!value || /[<>:"/\\|?*\u0000-\u001F]/.test(value)) continue;
+    const key = value.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(value);
+    if (out.length >= MAX_PROTECTED) break;
+  }
+  return out;
+}
+
 function sanitizePresets(raw: unknown): Preset[] {
   if (!Array.isArray(raw)) return [];
   const out: Preset[] = [];
@@ -295,6 +325,7 @@ export function sanitizeSettings(raw: unknown): AppSettings {
     recentFolders: sanitizeRecent(raw.recentFolders),
     presets: sanitizePresets(raw.presets),
     density: raw.density === 'compact' ? 'compact' : 'comfortable',
+    protectedNames: sanitizeProtected(raw.protectedNames),
   };
 }
 

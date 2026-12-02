@@ -58,6 +58,8 @@ export interface RenameResult {
   logPath?: string;
   undoPath?: string;
   verification?: VerificationReport;
+  /** True when nothing was written: the counts describe what would happen. */
+  simulated?: boolean;
   error?: string;
 }
 
@@ -288,6 +290,11 @@ export interface ApplyRequest {
   rootPath: string;
   items: RenameItem[];
   verificationLevel: VerificationLevel;
+  /**
+   * Run every check and every per-item step of apply, but skip the actual
+   * rename and all journal writes. The result reports what would happen.
+   */
+  dryRun?: boolean;
 }
 
 /**
@@ -321,6 +328,33 @@ export interface RunInfo {
 
 export interface RevertRequest {
   logPath: string;
+  /**
+   * Journal keys (the original `oldPath` of each row) to revert. Omitted means
+   * the whole run. A key that is not in this journal is ignored.
+   */
+  only?: string[];
+}
+
+/** One row of a revert preview: where the item is now and where it would go. */
+export interface RevertPlanRow {
+  /** The journal's original `oldPath`; stable across ancestor moves. */
+  key: string;
+  /** The path the item occupies now, after ancestors were renamed too. */
+  currentPath: string;
+  /** The name the item would be restored to. */
+  restoreName: string;
+  type: ItemType;
+  /** OK was confirmed by the run; PENDING was interrupted mid-run. */
+  status: 'OK' | 'PENDING';
+  /** Why this row cannot be reverted, when it cannot. */
+  blocked?: string;
+}
+
+export interface RevertPlan {
+  logPath: string;
+  rows: RevertPlanRow[];
+  /** PENDING rows that are no longer on disk, so they cannot be recovered. */
+  missing: number;
 }
 
 /** Live progress for a running apply, streamed over the bridge. */
@@ -359,8 +393,11 @@ export interface RenamerApi {
    */
   onApplyProgress(handler: (progress: ApplyProgress) => void): () => void;
   listRuns(rootPath: string): Promise<RunInfo[]>;
-  /** Rows of one journal, for previewing a revert before running it. */
-  readRun(request: RevertRequest): Promise<RenameItem[]>;
+  /**
+   * What a revert would do, resolved against the current disk state: the path
+   * each item occupies now and the name it would be restored to.
+   */
+  previewRevert(request: RevertRequest): Promise<RevertPlan>;
   revert(request: RevertRequest): Promise<RenameResult>;
   revealPath(targetPath: string): Promise<void>;
   /**

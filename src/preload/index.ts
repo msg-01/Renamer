@@ -35,7 +35,7 @@ const api: RenamerApi = {
     };
   },
   listRuns: (rootPath: string) => ipcRenderer.invoke('fs:listRuns', rootPath),
-  readRun: (request: RevertRequest) => ipcRenderer.invoke('fs:readRun', request),
+  previewRevert: (request: RevertRequest) => ipcRenderer.invoke('fs:previewRevert', request),
   revert: (request: RevertRequest) => ipcRenderer.invoke('fs:revert', request),
   revealPath: (targetPath: string) => ipcRenderer.invoke('shell:reveal', targetPath),
   loadSettings: () => ipcRenderer.invoke('settings:load'),

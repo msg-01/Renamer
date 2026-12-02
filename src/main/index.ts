@@ -342,6 +342,9 @@ function registerIpc(settingsStore: SettingsStore): void {
       if (!stat?.isDirectory()) return empty(`Not a folder: ${rootPath}`);
 
       const scope: ItemScope = request.scope ?? 'folders';
+      // The user's protected list lives in settings; reading it here keeps a
+      // single source and means the renderer cannot silently unprotect names.
+      const settings = await settingsStore.load();
       const items = await Renamer.scan(rootPath, {
         pattern: request.pattern,
         rules: request.rules,
@@ -349,6 +352,7 @@ function registerIpc(settingsStore: SettingsStore): void {
         depthLevel: request.depthLevel,
         depthMode: request.depthMode,
         shouldStop: () => stopped,
+        skipNames: settings.protectedNames,
       });
 
       const { collisions } = Renamer.checkCollisions(items);
@@ -454,13 +458,29 @@ function registerIpc(settingsStore: SettingsStore): void {
         }
       }
 
+      // The never-rename list is enforced here as well as at scan time: a
+      // preview scanned before a name was protected must not be able to
+      // rename it anyway. Protected rows are skipped, not failed, so the rest
+      // of the batch still runs.
+      const settings = await settingsStore.load();
+      const protectedSet = new Set(settings.protectedNames.map((n) => n.toLowerCase()));
+      const guarded =
+        protectedSet.size === 0
+          ? items
+          : items.map((item) =>
+              protectedSet.has(item.oldName.toLowerCase())
+                ? { ...item, status: 'SKIPPED' as const, error: 'Name is protected' }
+                : item,
+            );
+
       const level = request.verificationLevel ?? 'standard';
-      const pending = items.filter((i) => i.status === 'PENDING' && i.matched);
+      const dryRun = request.dryRun === true;
+      const pending = guarded.filter((i) => i.status === 'PENDING' && i.matched);
 
       // Re-check the batch with the same rule the preview uses. The scan-time
       // report can be stale once names are edited, and an edited row must not
       // be able to overwrite a real file or another row's current name.
-      const problems = checkBatch(items);
+      const problems = checkBatch(guarded);
       if (problems.length > 0) return failed(problems[0].detail);
 
       for (const item of pending) {
@@ -475,16 +495,23 @@ function registerIpc(settingsStore: SettingsStore): void {
 
       // Snapshot before touching anything, so verification has something to
       // compare against. Deep hashes every file; verification only stats them.
+      // A dry run changes nothing, so there is nothing to verify afterwards.
       const snapshots = new Map<string, ItemSnapshot>();
-      if (level !== 'standard') {
+      if (!dryRun && level !== 'standard') {
         for (const item of pending) {
           snapshots.set(item.oldPath, await Verifier.snapshot(item.oldPath, item.type, level));
         }
       }
 
-      const result: RenameResult = await Renamer.applyRenames(items, rootPath, level, onApplyProgress(event));
+      const result: RenameResult = await Renamer.applyRenames(
+        guarded,
+        rootPath,
+        level,
+        onApplyProgress(event),
+        dryRun,
+      );
 
-      if (level !== 'standard') {
+      if (!dryRun && level !== 'standard') {
         result.verification = await runVerification(pending, snapshots, level);
         if (!result.verification.ok) result.success = false;
       }
@@ -518,23 +545,30 @@ function registerIpc(settingsStore: SettingsStore): void {
       if (problem) return failed(problem);
       if (!(await exists(logPath))) return failed(`Journal not found: ${logPath}`);
 
-      return await Renamer.revertJournal(logPath);
+      // A selection is only a filter over journal keys; anything that is not
+      // a string in this journal simply matches nothing.
+      const only = Array.isArray(request.only)
+        ? request.only.filter((key): key is string => typeof key === 'string')
+        : undefined;
+
+      return await Renamer.revertJournal(logPath, only);
     } catch (cause) {
       return failed(errorMessage(cause));
     }
   });
 
-  ipcMain.handle('fs:readRun', async (_event, request: RevertRequest) => {
+  ipcMain.handle('fs:previewRevert', async (_event, request: RevertRequest) => {
+    const empty = (logPath: string) => ({ logPath, rows: [], missing: 0 });
     try {
-      if (!request?.logPath) return [];
+      if (!request?.logPath) return empty('');
       const logPath = normalizeDir(request.logPath);
 
-      if (journalProblem(logPath)) return [];
-      if (!(await exists(logPath))) return [];
+      if (journalProblem(logPath)) return empty(logPath);
+      if (!(await exists(logPath))) return empty(logPath);
 
-      return await Renamer.readJournal(logPath);
+      return await Renamer.previewRevert(logPath);
     } catch {
-      return [];
+      return empty(request?.logPath ?? '');
     }
   });
 

@@ -12,7 +12,7 @@ import type {
   VerificationLevel,
 } from '../../shared/types';
 import { MAX_LEVEL, depthCounts, dominantDepth, withinDepth } from '../../shared/depth';
-import { checkBatch, type BatchProblem } from '../../shared/names';
+import { checkBatch, isPathProblem, type BatchProblem } from '../../shared/names';
 import {
   defaultSettings,
   withRecentFolder,
@@ -55,7 +55,7 @@ import {
 type Theme = 'paper' | 'darkroom';
 type Depth = { mode: DepthMode; level: number; source: DepthSource };
 type Notice = { kind: 'ok' | 'warn' | 'error'; text: string };
-type Busy = 'scan' | 'apply' | 'revert' | 'rule' | null;
+type Busy = 'scan' | 'apply' | 'simulate' | 'revert' | 'rule' | null;
 
 function readTheme(): Theme {
   try {
@@ -95,6 +95,10 @@ export default function App() {
   const [presets, setPresets] = useState<Preset[]>([]);
   /** Row height in the preview; persisted with the settings. */
   const [density, setDensity] = useState<'comfortable' | 'compact'>('comfortable');
+  /** Names the scan must never offer; mirrors the persisted list. */
+  const [protectedNames, setProtectedNames] = useState<string[]>([]);
+  const [protectOpen, setProtectOpen] = useState(false);
+  const [protectDraft, setProtectDraft] = useState('');
   /** Latest edit per row, so a slow target check cannot resurrect an old one. */
   const editTicket = useRef(0);
   /** The newest scan owns the preview; a slow earlier scan is discarded. */
@@ -380,6 +384,7 @@ export default function App() {
       setRecents(loaded.recentFolders);
       setPresets(loaded.presets);
       setDensity(loaded.density);
+      setProtectedNames(loaded.protectedNames ?? []);
 
       const session = loaded.lastSession;
       if (!session) return;
@@ -498,6 +503,32 @@ export default function App() {
     const next = density === 'compact' ? 'comfortable' : 'compact';
     setDensity(next);
     commitSettings({ ...settingsRef.current, density: next });
+  };
+
+  /**
+   * Protected names are a scan parameter: saving them rescans, so the preview
+   * cannot keep offering a row the next scan would refuse to show. Main also
+   * re-checks the list at apply time, so a stale preview cannot rename one.
+   */
+  const commitProtected = (next: string[]) => {
+    setProtectedNames(next);
+    commitSettings({ ...settingsRef.current, protectedNames: next });
+    if (rootPath) void runScan(rootPath, rulesRef.current, scope, depth, true);
+  };
+
+  const addProtected = () => {
+    const name = protectDraft.trim();
+    if (!name) return;
+    if (protectedNames.some((entry) => entry.toLowerCase() === name.toLowerCase())) {
+      setProtectDraft('');
+      return;
+    }
+    commitProtected([...protectedNames, name]);
+    setProtectDraft('');
+  };
+
+  const removeProtected = (name: string) => {
+    commitProtected(protectedNames.filter((entry) => entry !== name));
   };
 
   // Scope is a scan parameter, so changing it must not leave a preview that
@@ -733,8 +764,28 @@ export default function App() {
       );
   }, [scan, depth]);
   const windowCollisions = useMemo(
-    () => windowProblems.filter((entry) => entry.problem.kind !== 'invalid-name'),
+    () =>
+      windowProblems.filter(
+        (entry) =>
+          entry.problem.kind !== 'invalid-name' && entry.problem.kind !== 'path-too-long',
+      ),
     [windowProblems],
+  );
+  // A path-length target can be caught at two points: checkBatch for pending
+  // rows, and the scan itself, which marks the row FAILED. Both are the same
+  // problem and must be counted as one.
+  const windowPath = useMemo(
+    () =>
+      inWindow.filter(
+        (item) =>
+          isPathProblem(item.error) ||
+          windowProblems.some(
+            (entry) =>
+              entry.problem.kind === 'path-too-long' &&
+              entry.problem.oldPath === item.oldPath,
+          ),
+      ).length,
+    [inWindow, windowProblems],
   );
   const windowInvalid = useMemo(
     () => windowProblems.filter((entry) => entry.problem.kind === 'invalid-name'),
@@ -903,11 +954,55 @@ export default function App() {
     if (tab === 'history' && rootPath) void loadRuns(rootPath);
   }, [tab, rootPath, loadRuns]);
 
-  const revert = async (run: RunInfo) => {
+  const simulate = async () => {
+    if (!scan || activeSelection.length === 0) return;
+
+    setBusy('simulate');
+    setNotice(null);
+    setProgress({ done: 0, total: activeSelection.length, current: '' });
+    progressStart.current = performance.now();
+    try {
+      const result: RenameResult = await window.renamer.apply({
+        rootPath: scan.rootPath,
+        items: activeSelection,
+        verificationLevel: level,
+        dryRun: true,
+      });
+
+      if (result.error) {
+        setNotice({ kind: 'error', text: result.error });
+      } else if (result.failedCount > 0) {
+        setNotice({
+          kind: 'warn',
+          text: `Simulated: ${count(result.renamedCount)} would be renamed, ${count(result.failedCount)} would fail, ${count(result.skippedCount)} skipped. No files were touched.`,
+        });
+      } else if (result.skippedCount > 0) {
+        setNotice({
+          kind: 'warn',
+          text: `Simulated: ${count(result.renamedCount)} would be renamed, ${count(result.skippedCount)} skipped. No files were touched.`,
+        });
+      } else {
+        setNotice({
+          kind: 'ok',
+          text: `Simulated: all ${count(result.renamedCount)} would be renamed. No files were touched.`,
+        });
+      }
+    } catch (cause) {
+      setNotice({
+        kind: 'error',
+        text: cause instanceof Error ? cause.message : String(cause),
+      });
+    } finally {
+      setBusy(null);
+      setProgress(null);
+    }
+  };
+
+  const revert = async (run: RunInfo, only?: string[]) => {
     setBusy('revert');
     setNotice(null);
     try {
-      const result = await window.renamer.revert({ logPath: run.logPath });
+      const result = await window.renamer.revert({ logPath: run.logPath, only });
       if (result.error) {
         setNotice({ kind: 'error', text: result.error });
       } else {
@@ -1032,7 +1127,7 @@ export default function App() {
           outlierMode={outlierMode}
           onOutlierMode={setOutlierMode}
           busy={busy !== null}
-          depthLocked={busy === 'apply' || busy === 'revert'}
+          depthLocked={busy === 'apply' || busy === 'simulate' || busy === 'revert'}
         />
 
         <main>
@@ -1135,8 +1230,8 @@ export default function App() {
                   loading={runsLoading}
                   busy={busy !== null}
                   onRefresh={() => rootPath && void loadRuns(rootPath)}
-                  onRevert={(run) => void revert(run)}
-                  readRun={(logPath) => window.renamer.readRun({ logPath })}
+                  onRevert={(run, only) => void revert(run, only)}
+                  previewRevert={(logPath) => window.renamer.previewRevert({ logPath })}
                 />
               </div>
             ) : !scan ? (
@@ -1203,6 +1298,8 @@ export default function App() {
                       `${count(windowCollisions.length)} row(s) conflict with another row. `}
                     {windowExisting.length > 0 &&
                       `${count(windowExisting.length)} target name(s) already exist on disk. `}
+                    {windowPath > 0 &&
+                      `${count(windowPath)} row(s) would exceed the Windows path limit. `}
                     {failedCount + windowInvalid.length > 0 &&
                       `${count(failedCount + windowInvalid.length)} name(s) are not valid Windows names. `}
                     These rows are unticked — clear the conflict before renaming.
@@ -1242,6 +1339,15 @@ export default function App() {
                     <button
                       type="button"
                       className="quiet"
+                      aria-expanded={protectOpen}
+                      title="Names the scan must never offer to rename"
+                      onClick={() => setProtectOpen((open) => !open)}
+                    >
+                      Protected ({protectedNames.length})
+                    </button>
+                    <button
+                      type="button"
+                      className="quiet"
                       title="Row height in the preview"
                       onClick={changeDensity}
                     >
@@ -1274,6 +1380,64 @@ export default function App() {
                     </button>
                   </div>
                 </div>
+
+                {protectOpen && (
+                  <div className="protect-panel">
+                    <div className="protect-head">
+                      <strong>Never rename these names</strong>
+                      <span>
+                        Matched case-insensitively in every folder. Saving rescans the preview;
+                        apply re-checks the list too.
+                      </span>
+                    </div>
+                    {protectedNames.length > 0 ? (
+                      <ul className="protect-chips">
+                        {protectedNames.map((name) => (
+                          <li key={name}>
+                            <span title={name}>{name}</span>
+                            <button
+                              type="button"
+                              className="quiet"
+                              aria-label={`Stop protecting ${name}`}
+                              disabled={busy !== null}
+                              onClick={() => removeProtected(name)}
+                            >
+                              ×
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="protect-empty">
+                        Nothing protected yet. Recycle bin, System Volume Information and
+                        _rename_logs are always skipped.
+                      </p>
+                    )}
+                    <form
+                      className="protect-add"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        addProtected();
+                      }}
+                    >
+                      <input
+                        type="text"
+                        aria-label="Protected name"
+                        placeholder="e.g. cover.jpg"
+                        spellCheck={false}
+                        value={protectDraft}
+                        onChange={(event) => setProtectDraft(event.target.value)}
+                      />
+                      <button
+                        type="submit"
+                        className="quiet"
+                        disabled={busy !== null || !protectDraft.trim()}
+                      >
+                        Protect
+                      </button>
+                    </form>
+                  </div>
+                )}
 
                 <div className={`sheet${density === 'compact' ? ' compact' : ''}`}>
                   <PreviewViews
@@ -1318,15 +1482,19 @@ export default function App() {
               )}
 
               <div className="footer">
-                {busy === 'apply' && progress ? (
+                {(busy === 'apply' || busy === 'simulate') && progress ? (
                   <div className="progress">
                     <div className="progress-label">
                       <span>
-                        {progress.done >= progress.total
-                          ? 'Verifying contents…'
-                          : progress.current
-                            ? `Renaming ${progress.current}`
-                            : 'Starting…'}
+                        {busy === 'simulate'
+                          ? progress.current
+                            ? `Checking ${progress.current}`
+                            : 'Checking…'
+                          : progress.done >= progress.total
+                            ? 'Verifying contents…'
+                            : progress.current
+                              ? `Renaming ${progress.current}`
+                              : 'Starting…'}
                       </span>
                       <span>
                         {count(progress.done)} / {count(progress.total)}
@@ -1367,6 +1535,16 @@ export default function App() {
                 )}
 
                 <div className="grow" />
+
+                <button
+                  type="button"
+                  className="quiet"
+                  title="Run every apply check without touching disk"
+                  disabled={activeSelection.length === 0 || busy !== null}
+                  onClick={() => void simulate()}
+                >
+                  {busy === 'simulate' ? 'Simulating…' : 'Simulate'}
+                </button>
 
                 <button
                   type="button"

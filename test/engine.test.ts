@@ -15,7 +15,14 @@ import {
   initialRuleState,
   toSavedRule,
 } from '../src/renderer/src/lib/rules.ts';
-import { describeNameProblem } from '../src/shared/names.ts';
+import {
+  WINDOWS_PATH_LIMIT,
+  checkBatch,
+  describeNameProblem,
+  describePathProblem,
+  describeTargetProblem,
+  targetPath,
+} from '../src/shared/names.ts';
 import { etaLabel } from '../src/renderer/src/lib/format.ts';
 import {
   activeSteps,
@@ -1846,6 +1853,295 @@ async function main() {
     etaLabel({ done: 9, total: 10 }, 0, 1000),
     '',
   );
+
+  console.log('\n=== 23. protected names survive the settings sanitizer ===');
+
+  const protectedDoc = (protectedNames: unknown) =>
+    sanitizeSettings({ version: 1, recentFolders: [], presets: [], lastSession: null, protectedNames });
+
+  check(
+    'duplicates collapse case-insensitively, first casing wins',
+    protectedDoc(['Keep Me', '  keep me  ', 'KEEP ME']).protectedNames,
+    ['Keep Me'],
+  );
+  check(
+    'entries with Windows-forbidden characters are dropped',
+    protectedDoc(['a<b', 'c:d', 'e/f', 'g\\h', 'i|j', 'k?l', 'm*n', 'say "hi"', 'ctrl\x01', 'fine']).protectedNames,
+    ['fine'],
+  );
+  check('empty and whitespace entries are dropped', protectedDoc(['', '   ']).protectedNames, []);
+  check('a non-array becomes an empty list', protectedDoc('nope').protectedNames, []);
+  check(
+    'a missing field defaults to an empty list',
+    sanitizeSettings({ version: 1, recentFolders: [], presets: [], lastSession: null }).protectedNames,
+    [],
+  );
+  check(
+    'the list is capped at 100',
+    protectedDoc(Array.from({ length: 120 }, (_, i) => `name ${i}`)).protectedNames.length,
+    100,
+  );
+
+  console.log('\n=== 24. target paths and the 260-character Windows limit ===');
+
+  check('the Windows limit is 260', WINDOWS_PATH_LIMIT, 260);
+  check('a target joins its parent with a backslash', targetPath('C:\\a\\b\\old.txt', 'new.txt'), 'C:\\a\\b\\new.txt');
+  check('a forward slash still joins with a backslash', targetPath('C:/a/old', 'new'), 'C:/a\\new');
+  check('a bare name has no parent', targetPath('old', 'new'), 'new');
+
+  // 'C:\root\' + 'a'.repeat(N) + '\old' renamed to 'b' lands on a 10 + N
+  // character path: the padding sits in the parent, which survives the cut.
+  const longOld = (n: number) => `C:\\root\\${'a'.repeat(n)}\\old`;
+  check('a 259-character target fits', describePathProblem(longOld(249), 'b'), null);
+  check(
+    'a 260-character target is refused',
+    describePathProblem(longOld(250), 'b'),
+    'Full path would be 260 characters; Windows allows 259. Shorten the name or move the folder closer to the drive root.',
+  );
+  check('a valid name on a short path is clean', describeTargetProblem('C:\\a\\old', 'new'), null);
+  check(
+    'a long path is reported through describeTargetProblem',
+    describeTargetProblem(longOld(250), 'b'),
+    describePathProblem(longOld(250), 'b'),
+  );
+  check(
+    'a name problem wins over a path problem',
+    describeTargetProblem(longOld(250), 'b:d'),
+    'Contains characters Windows forbids',
+  );
+
+  const longItem = (oldPath: string, newName: string) => ({
+    oldPath,
+    oldName: 'old',
+    newName,
+    type: 'file' as const,
+    status: 'PENDING' as const,
+    matched: true,
+    depth: 0,
+  });
+  const longProblems = checkBatch([longItem(longOld(250), 'b')]);
+  check('a too-long target is a batch problem', longProblems.map((p) => p.kind), ['path-too-long']);
+  check(
+    'the batch problem explains the limit',
+    longProblems[0]?.detail.includes('Windows allows 259'),
+    true,
+  );
+  check(
+    'a row with a bad name AND a long path reports the name only',
+    checkBatch([longItem(longOld(250), 'b:d')]).map((p) => p.kind),
+    ['invalid-name'],
+  );
+
+  console.log('\n=== 25. scan honours skipNames and flags too-long targets ===');
+
+  const skipDir = await fs.mkdtemp(path.join(os.tmpdir(), 'renamer-skip-'));
+  await fs.mkdir(path.join(skipDir, 'Chapter 1_aaaaaa'));
+  await fs.mkdir(path.join(skipDir, 'Keep Out_aaaaaa'));
+  await fs.mkdir(path.join(skipDir, 'Keep Out_aaaaaa', 'Chapter 2_aaaaaa'), { recursive: true });
+  await fs.mkdir(path.join(skipDir, '$RECYCLE.BIN', 'Chapter 3_aaaaaa'), { recursive: true });
+  await fs.mkdir(path.join(skipDir, '_rename_logs'));
+
+  const skipItems = await Renamer.scan(skipDir, {
+    pattern: HASH_RULE,
+    scope: 'both',
+    skipNames: ['  keep out_AAAAAA  ', '', '   '],
+  });
+  const skipNames = skipItems.map((i) => i.oldName);
+  check('a protected folder is not listed', skipNames.includes('Keep Out_aaaaaa'), false);
+  check(
+    'a protected folder is not scanned either',
+    skipNames.includes('Chapter 2_aaaaaa'),
+    false,
+  );
+  check('the match ignores case and surrounding spaces', skipNames, ['Chapter 1_aaaaaa']);
+  check('the built-in recycle bin is still skipped', skipNames.includes('Chapter 3_aaaaaa'), false);
+  check('the built-in journal folder is still skipped', skipNames.includes('_rename_logs'), false);
+
+  // A target at 260+ characters would be rejected by the filesystem mid-run,
+  // so scan must catch it before the first rename.
+  const longDir = await fs.mkdtemp(path.join(os.tmpdir(), 'renamer-long-'));
+  const pad = Math.max(0, 262 - longDir.length - 1);
+  await fs.mkdir(path.join(longDir, `${'L'.repeat(pad)}_aaaaaa`));
+  await fs.mkdir(path.join(longDir, 'Short_aaaaaa'));
+
+  const longItems = await Renamer.scan(longDir, { pattern: HASH_RULE, scope: 'folders' });
+  const longRow = longItems.find((i) => i.oldName.includes('LLLL'));
+  const shortRow = longItems.find((i) => i.oldName === 'Short_aaaaaa');
+  check('the long target is marked FAILED', longRow?.status, 'FAILED');
+  check(
+    'the long target explains the limit',
+    longRow?.error?.includes('Windows allows 259'),
+    true,
+  );
+  check('a short target stays PENDING', shortRow?.status, 'PENDING');
+
+  console.log('\n=== 26. a dry run touches nothing on disk ===');
+
+  const dryDir = await fs.mkdtemp(path.join(os.tmpdir(), 'renamer-dry-'));
+  await fs.mkdir(path.join(dryDir, 'Chapter 1_aaaaaa'));
+  await fs.mkdir(path.join(dryDir, 'Chapter 2_bbbbbb'));
+  await fs.mkdir(path.join(dryDir, 'Leave Me Alone'));
+
+  const dryItems = await Renamer.scan(dryDir, { pattern: HASH_RULE, scope: 'folders' });
+  const dryResult = await Renamer.applyRenames(dryItems, dryDir, 'standard', undefined, true);
+  check('the dry run reports what would rename', dryResult.renamedCount, 2);
+  check('nothing fails in the dry run', dryResult.failedCount, 0);
+  check('outliers are counted as skipped', dryResult.skippedCount, 1);
+  check('the dry run is marked simulated', dryResult.simulated, true);
+  check('no journal path is returned', dryResult.logPath, undefined);
+
+  const dryNames = await fs.readdir(dryDir);
+  check('the old names are still on disk', dryNames.includes('Chapter 1_aaaaaa'), true);
+  check('no new name was created', dryNames.includes('Chapter 1'), false);
+  check('no journal folder was written', dryNames.includes('_rename_logs'), false);
+
+  // A dry run still runs every per-item check, so a refused row is counted.
+  const dryBad = dryItems.map((i) =>
+    i.oldName === 'Chapter 2_bbbbbb'
+      ? { ...i, newName: 'CON', status: 'PENDING' as const }
+      : i,
+  );
+  const dryBadResult = await Renamer.applyRenames(dryBad, dryDir, 'standard', undefined, true);
+  check('a refused row is counted, not renamed', [dryBadResult.renamedCount, dryBadResult.failedCount], [1, 1]);
+  check('the refused dry run is not a success', dryBadResult.success, false);
+
+  // The real run beside it behaves as before: journal written, files moved.
+  const realResult = await Renamer.applyRenames(dryItems, dryDir, 'standard');
+  check('the real run renames', realResult.renamedCount, 2);
+  check('the real run is not marked simulated', realResult.simulated, undefined);
+  check('the real run wrote a journal', (await fs.readdir(path.join(dryDir, '_rename_logs'))).length > 0, true);
+  check(
+    'the real name is on disk afterwards',
+    (await fs.readdir(dryDir)).includes('Chapter 1'),
+    true,
+  );
+
+  console.log('\n=== 27. the revert preview resolves against the disk as it is ===');
+
+  const prevDir = await fs.mkdtemp(path.join(os.tmpdir(), 'renamer-prev-'));
+  await fs.mkdir(path.join(prevDir, 'Series 1_aaaaaa', 'Chapter 1_bbbbbb'), { recursive: true });
+  await fs.writeFile(path.join(prevDir, 'Series 1_aaaaaa', 'Chapter 1_bbbbbb', 'page.jpg'), 'bytes');
+  await fs.mkdir(path.join(prevDir, 'Solo_aaaaaa'));
+
+  const prevItems = await Renamer.scan(prevDir, { pattern: HASH_RULE, scope: 'folders' });
+  const prevResult = await Renamer.applyRenames(prevItems, prevDir, 'standard');
+  check('the preview tree renamed fully', prevResult.renamedCount, 3);
+  await fs.mkdir(path.join(prevDir, 'Solo_aaaaaa')); // occupy the restore name
+
+  const plan = await Renamer.previewRevert(prevResult.logPath!);
+  check('the preview carries its log path', plan.logPath, prevResult.logPath);
+  check('every landed row is planned', plan.rows.length, 3);
+  check('nothing is missing in a clean journal', plan.missing, 0);
+
+  const parentRow = plan.rows.find((r) => r.restoreName === 'Series 1_aaaaaa');
+  const childRow = plan.rows.find((r) => r.restoreName === 'Chapter 1_bbbbbb');
+  const soloRow = plan.rows.find((r) => r.restoreName === 'Solo_aaaaaa');
+
+  check(
+    'a child resolves under its renamed parent',
+    childRow?.currentPath,
+    path.join(prevDir, 'Series 1', 'Chapter 1'),
+  );
+  check('the child row is unblocked', childRow?.blocked, undefined);
+  check('the child row keeps its journal key', childRow?.key, path.join(prevDir, 'Series 1_aaaaaa', 'Chapter 1_bbbbbb'));
+  check('the child row reports its status', childRow?.status, 'OK');
+
+  check(
+    'a clean row points at its new path',
+    parentRow?.currentPath,
+    path.join(prevDir, 'Series 1'),
+  );
+  check('a clean row is unblocked', parentRow?.blocked, undefined);
+
+  check(
+    'an occupied restore name is blocked',
+    soloRow?.blocked,
+    '"Solo_aaaaaa" already exists',
+  );
+  check('the blocked row still reports where the item is', soloRow?.currentPath, path.join(prevDir, 'Solo'));
+
+  // A crash-leftover row whose item never landed is not work, it is history.
+  const ghostLogs = path.join(prevDir, '_rename_logs');
+  const ghostCsv = path.join(ghostLogs, 'renames-ghost.csv');
+  const ghostRow = (status: string, oldName: string, newName: string) =>
+    [
+      new Date().toISOString(),
+      status,
+      'directory',
+      prevDir,
+      oldName,
+      newName,
+      path.join(prevDir, oldName),
+      path.join(prevDir, newName),
+      '',
+    ]
+      .map((v) => `"${v.replace(/"/g, '""')}"`)
+      .join(',');
+  await fs.writeFile(
+    ghostCsv,
+    [
+      'Timestamp,Status,Type,Parent,OldName,NewName,OldFullPath,NewFullPath,Error',
+      ghostRow('PENDING', 'Ghost_aaaaaa', 'Ghost'),
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+
+  const ghostPlan = await Renamer.previewRevert(ghostCsv);
+  check('an unlanded PENDING row is excluded', ghostPlan.rows, []);
+  check('an unlanded PENDING row is counted missing', ghostPlan.missing, 1);
+
+  console.log('\n=== 28. a partial revert still resolves through renamed ancestors ===');
+
+  const partDir = await fs.mkdtemp(path.join(os.tmpdir(), 'renamer-part-'));
+  await fs.mkdir(path.join(partDir, 'Series 1_aaaaaa', 'Chapter 1_bbbbbb'), { recursive: true });
+  await fs.writeFile(path.join(partDir, 'Series 1_aaaaaa', 'Chapter 1_bbbbbb', 'page.jpg'), 'bytes');
+  await fs.mkdir(path.join(partDir, 'Solo_aaaaaa'));
+
+  const partItems = await Renamer.scan(partDir, { pattern: HASH_RULE, scope: 'folders' });
+  const partResult = await Renamer.applyRenames(partItems, partDir, 'standard');
+  check('the partial-revert tree renamed fully', partResult.renamedCount, 3);
+
+  const childKey = path.join(partDir, 'Series 1_aaaaaa', 'Chapter 1_bbbbbb');
+  const soloKey = path.join(partDir, 'Solo_aaaaaa');
+  const partRevert = await Renamer.revertJournal(partResult.logPath!, [
+    childKey,
+    soloKey,
+    path.join(partDir, 'Never In The Journal'),
+  ]);
+  check('only the selected rows are reverted', partRevert.renamedCount, 2);
+  check('an unknown key is ignored, not an error', partRevert.failedCount, 0);
+
+  check(
+    'the selected child came back under its renamed parent',
+    await exists(path.join(partDir, 'Series 1', 'Chapter 1_bbbbbb')),
+    true,
+  );
+  check('the unselected parent stayed renamed', await exists(path.join(partDir, 'Series 1')), true);
+  check(
+    'the unselected parent did not come back',
+    await exists(path.join(partDir, 'Series 1_aaaaaa')),
+    false,
+  );
+  check('the selected sibling came back', await exists(path.join(partDir, 'Solo_aaaaaa')), true);
+  check(
+    'the child content survived the partial round trip',
+    await fs.readFile(path.join(partDir, 'Series 1', 'Chapter 1_bbbbbb', 'page.jpg'), 'utf8'),
+    'bytes',
+  );
+
+  // Omitting `only` reverts everything, as it always has.
+  const fullDir = await fs.mkdtemp(path.join(os.tmpdir(), 'renamer-full-'));
+  await fs.mkdir(path.join(fullDir, 'Alpha_aaaaaa'));
+  await fs.mkdir(path.join(fullDir, 'Beta_bbbbbb'));
+  const wholeItems = await Renamer.scan(fullDir, { pattern: HASH_RULE, scope: 'folders' });
+  const fullResult = await Renamer.applyRenames(wholeItems, fullDir, 'standard');
+  const fullRevert = await Renamer.revertJournal(fullResult.logPath!);
+  check('omitting only reverts every row', fullRevert.renamedCount, 2);
+  check('every original name is back', [
+    await exists(path.join(fullDir, 'Alpha_aaaaaa')),
+    await exists(path.join(fullDir, 'Beta_bbbbbb')),
+  ], [true, true]);
 
   console.log(`\n${failures === 0 ? 'ALL TESTS PASSED' : `${failures} TEST(S) FAILED`}`);
   process.exit(failures === 0 ? 0 : 1);

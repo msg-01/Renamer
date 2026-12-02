@@ -4,6 +4,8 @@ import { withinDepth } from '../shared/depth.ts';
 import type {
   RenameItem,
   RenameResult,
+  RevertPlan,
+  RevertPlanRow,
   SmartRuleRequest,
   ItemScope,
   ItemType,
@@ -14,7 +16,7 @@ import type {
   RuleType,
   TypeRules,
 } from '../shared/types';
-import { checkBatch, describeNameProblem } from '../shared/names.ts';
+import { checkBatch, describeTargetProblem } from '../shared/names.ts';
 import {
   applyReplaceSteps,
   cleanSteps,
@@ -276,11 +278,16 @@ export class Renamer {
        * flag is polled many times a second on a large tree.
        */
       shouldStop?: () => boolean;
+      /** Extra names the user never wants renamed, on top of the built-ins. */
+      skipNames?: readonly string[];
     },
   ): Promise<RenameItem[]> {
     const items: RenameItem[] = [];
     // Each frame carries the level of the entries inside that folder.
     const stack: Array<{ dir: string; level: number }> = [{ dir: root, level: 1 }];
+    const extraSkip = new Set(
+      (options.skipNames ?? []).map((name) => name.trim().toLowerCase()).filter(Boolean),
+    );
 
     // Compile once, not per item. An invalid rule fails the whole scan with a
     // clear message instead of turning every row into a mystery.
@@ -326,6 +333,7 @@ export class Renamer {
         const fullPath = path.join(current, entry.name);
 
         if (SKIP_NAMES.has(entry.name)) continue;
+        if (extraSkip.has(entry.name.toLowerCase())) continue;
         if (entry.isSymbolicLink()) continue;
 
         const isDir = entry.isDirectory();
@@ -415,7 +423,7 @@ export class Renamer {
           continue;
         }
 
-        const problem = describeNameProblem(newName);
+        const problem = describeTargetProblem(fullPath, newName);
 
         items.push({
           oldPath: fullPath,
@@ -841,8 +849,23 @@ export class Renamer {
     rootPath: string,
     verification: string,
     onProgress?: ProgressFn,
+    dryRun = false,
   ): Promise<Omit<RenameResult, 'verification'>> {
     void verification;
+
+    if (dryRun) {
+      // Every check still runs per item; only the rename and the journals are
+      // skipped. Nothing on disk changes, so there is no trail to write.
+      const outcome = await this.performRenames(items, onProgress, true);
+      return {
+        success: outcome.failed === 0,
+        renamedCount: outcome.ok,
+        failedCount: outcome.failed,
+        skippedCount: outcome.skipped,
+        simulated: true,
+      };
+    }
+
     const plan = this.selectPending(items);
     const { logPath, undoPath } = this.journalLocation(rootPath, 'renames');
 
@@ -862,15 +885,81 @@ export class Renamer {
   }
 
   /**
+   * What a revert would do, resolved against the disk as it is now.
+   *
+   * The journal stores each row's original path; ancestors may have moved
+   * since, so the preview resolves the current path exactly like the revert
+   * itself. Rows that are gone or whose old name is occupied are reported as
+   * blocked rather than silently omitted.
+   */
+  static async previewRevert(logPath: string): Promise<RevertPlan> {
+    const rows = await this.readJournal(logPath);
+
+    // Where each renamed path lives now, after ancestors moved too.
+    const renamed = new Map<string, string>();
+    for (const row of rows) {
+      if (row.status === 'OK' || row.status === 'PENDING') {
+        renamed.set(row.oldPath.toLowerCase(), row.newName);
+      }
+    }
+
+    const plan: RevertPlanRow[] = [];
+    let missing = 0;
+
+    for (const row of rows) {
+      if (row.status !== 'OK' && row.status !== 'PENDING') continue;
+
+      const currentPath = resolveRenamedPath(row.oldPath, renamed);
+
+      // A PENDING row is a crash leftover: if it never landed, there is
+      // nothing to recover and it should not appear as work.
+      if (row.status === 'PENDING' && !(await exists(currentPath))) {
+        missing++;
+        continue;
+      }
+
+      let blocked: string | undefined;
+      if (!(await exists(currentPath))) {
+        blocked = 'No longer on disk';
+      } else {
+        const restorePath = path.join(path.dirname(currentPath), row.oldName);
+        const caseOnly = restorePath.toLowerCase() === currentPath.toLowerCase();
+        if (!caseOnly && (await exists(restorePath))) {
+          blocked = `"${row.oldName}" already exists`;
+        }
+      }
+
+      plan.push({
+        key: row.oldPath,
+        currentPath,
+        restoreName: row.oldName,
+        type: row.type,
+        status: row.status,
+        ...(blocked ? { blocked } : {}),
+      });
+    }
+
+    return { logPath, rows: plan, missing };
+  }
+
+  /**
    * Reverts one journal: every row that succeeded is renamed back.
    * Runs deepest-first for the same reason apply does.
    *
    * Rows left as PENDING are crash leftovers - the process died between the
    * intent write and the final write. They are reverted only if the item is
    * demonstrably sitting at its planned new path.
+   *
+   * `only` limits the revert to those journal keys, so a user can undo part
+   * of a run. Resolution still uses every row: an ancestor may have moved
+   * even when only a child is selected.
    */
-  static async revertJournal(logPath: string): Promise<RenameResult> {
+  static async revertJournal(
+    logPath: string,
+    only?: readonly string[],
+  ): Promise<RenameResult> {
     const rows = await this.readJournal(logPath);
+    const wanted = only ? new Set(only) : null;
 
     // Where each renamed path lives now, after ancestors moved too.
     const renamed = new Map<string, string>();
@@ -884,6 +973,7 @@ export class Renamer {
 
     for (const row of rows) {
       if (row.status !== 'OK' && row.status !== 'PENDING') continue;
+      if (wanted && !wanted.has(row.oldPath)) continue;
 
       const currentPath = resolveRenamedPath(row.oldPath, renamed);
 
@@ -924,6 +1014,7 @@ export class Renamer {
   private static async performRenames(
     items: RenameItem[],
     onProgress?: ProgressFn,
+    dryRun = false,
   ): Promise<{
     results: RenameItem[];
     ok: number;
@@ -949,7 +1040,7 @@ export class Renamer {
       const targetPath = path.join(parent, item.newName);
 
       try {
-        const problem = describeNameProblem(item.newName);
+        const problem = describeTargetProblem(item.oldPath, item.newName);
         if (problem) {
           results.push({ ...item, status: 'FAILED', error: problem });
           fail++;
@@ -971,6 +1062,14 @@ export class Renamer {
         if (!caseOnly && (await exists(targetPath))) {
           results.push({ ...item, status: 'SKIPPED', error: 'Target already exists' });
           skipped++;
+          emit(item);
+          continue;
+        }
+
+        if (dryRun) {
+          // Every check above passed, so this row would have been renamed.
+          results.push({ ...item, status: 'OK' });
+          ok++;
           emit(item);
           continue;
         }

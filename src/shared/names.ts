@@ -10,6 +10,13 @@ import type { RenameItem } from './types';
 /** Characters Windows forbids in a file or folder name. */
 const ILLEGAL_NAME = /[<>:"/\\|?*\u0000-\u001F]/;
 
+/**
+ * Longest full path Windows accepts without the long-path opt-in, including
+ * the terminating null. A target at 260 characters or more is rejected by the
+ * filesystem mid-run, so it must be caught before the first rename.
+ */
+export const WINDOWS_PATH_LIMIT = 260;
+
 /** Names Windows reserves and cannot create. */
 const RESERVED_NAMES = new Set([
   'CON', 'PRN', 'AUX', 'NUL',
@@ -34,18 +41,50 @@ export function describeNameProblem(name: string): string | null {
 }
 
 /**
- * The full path a rename lands on, lowercased.
+ * The full path a rename lands on.
  *
  * Uses string operations rather than `node:path` so the renderer can run the
  * same rule. Both sides are Windows-only.
  */
-export function targetKey(oldPath: string, newName: string): string {
+export function targetPath(oldPath: string, newName: string): string {
   const cut = Math.max(oldPath.lastIndexOf('\\'), oldPath.lastIndexOf('/'));
   const parent = cut >= 0 ? oldPath.slice(0, cut) : '';
-  return `${parent}\\${newName}`.toLowerCase();
+  return parent ? `${parent}\\${newName}` : newName;
 }
 
-export type BatchProblemKind = 'invalid-name' | 'duplicate-target' | 'target-is-source';
+/** The full path a rename lands on, lowercased for comparison. */
+export function targetKey(oldPath: string, newName: string): string {
+  return targetPath(oldPath, newName).toLowerCase();
+}
+
+/** The prefix of the path-length error, so scan rows and the preview notice agree. */
+export const PATH_PROBLEM_PREFIX = 'Full path would be';
+
+/** Why a target path is too long for Windows, or null when it fits. */
+export function describePathProblem(oldPath: string, newName: string): string | null {
+  const full = targetPath(oldPath, newName);
+  if (full.length < WINDOWS_PATH_LIMIT) return null;
+  return `${PATH_PROBLEM_PREFIX} ${full.length} characters; Windows allows ${WINDOWS_PATH_LIMIT - 1}. Shorten the name or move the folder closer to the drive root.`;
+}
+
+/** True when a row's error is the path-length problem rather than a bad name. */
+export function isPathProblem(error: string | undefined): boolean {
+  return typeof error === 'string' && error.startsWith(PATH_PROBLEM_PREFIX);
+}
+
+/**
+ * Everything wrong with a target that does not depend on the rest of the
+ * batch: the name itself, then the full path it lands on.
+ */
+export function describeTargetProblem(oldPath: string, newName: string): string | null {
+  return describeNameProblem(newName) ?? describePathProblem(oldPath, newName);
+}
+
+export type BatchProblemKind =
+  | 'invalid-name'
+  | 'path-too-long'
+  | 'duplicate-target'
+  | 'target-is-source';
 
 export interface BatchProblem {
   oldPath: string;
@@ -86,6 +125,15 @@ export function checkBatch(items: readonly RenameItem[]): BatchProblem[] {
         kind: 'invalid-name',
         detail: `"${item.newName}" cannot be used: ${nameProblem}`,
       });
+    } else {
+      const pathProblem = describePathProblem(item.oldPath, item.newName);
+      if (pathProblem) {
+        problems.push({
+          oldPath: item.oldPath,
+          kind: 'path-too-long',
+          detail: `"${item.newName}" cannot be used: ${pathProblem}`,
+        });
+      }
     }
 
     if ((byTarget.get(key)?.length ?? 0) > 1) {

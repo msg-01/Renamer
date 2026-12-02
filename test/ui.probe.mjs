@@ -11,6 +11,7 @@
  *      RENAMER_SHOT_DIR (optional, saves PNGs).
  */
 import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -2492,6 +2493,253 @@ async function main() {
   );
   await evaluate(cdp, tab('Tree'));
   await sleep(200);
+
+  console.log('\n=== simulate runs every check and touches nothing ===');
+
+  // A dedicated folder, so the counts below are exact no matter what the
+  // earlier sections left behind.
+  const simDir = path.join(SANDBOX, 'Sim Town');
+  await mkdir(simDir, { recursive: true });
+  for (const name of ['alpha_a1b2c3', 'beta_d4e5f6']) {
+    await mkdir(path.join(simDir, name), { recursive: true });
+    await writeFile(path.join(simDir, name, 'keep.txt'), 'x');
+  }
+  await evaluate(cdp, `window.__renamerOpenFolder(${JSON.stringify(simDir)}).then(() => true)`);
+  check(
+    'the sim folder shows two targets',
+    await waitFor(cdp, `document.querySelector('.head p b')?.textContent === '2'`),
+    true,
+  );
+  await evaluate(cdp, `${barButton('Select window')}?.click()`);
+  await sleep(200);
+  await evaluate(cdp, `[...document.querySelectorAll('.footer button')].find((b) => b.textContent.trim() === 'Simulate')?.click()`);
+  check(
+    'the simulation reports what would happen',
+    await waitFor(
+      cdp,
+      `document.querySelector('.notice.ok')?.textContent?.includes('Simulated: all 2 would be renamed. No files were touched.')`,
+      200,
+    ),
+    true,
+  );
+  check(
+    'the simulation really touched nothing',
+    existsSync(path.join(simDir, 'alpha_a1b2c3')) && !existsSync(path.join(simDir, 'alpha')),
+    true,
+  );
+  check(
+    'no journal was written for a simulation',
+    !existsSync(path.join(simDir, '_rename_logs')),
+    true,
+  );
+
+  console.log('\n=== protected names are never offered, and apply agrees ===');
+
+  await evaluate(cdp, `${barButton('Protected (0)')}?.click()`);
+  await sleep(200);
+  const protectInput = `document.querySelector('input[aria-label="Protected name"]')`;
+  await evaluate(cdp, `(() => {
+    const input = ${protectInput};
+    if (!input) return false;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    setter.call(input, 'alpha_a1b2c3');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  })()`);
+  await evaluate(cdp, `[...document.querySelectorAll('.protect-add button')].find((b) => b.textContent.trim() === 'Protect')?.click()`);
+  check(
+    'the protected name is saved',
+    await waitFor(cdp, `window.renamer.loadSettings().then((s) => s.protectedNames.includes('alpha_a1b2c3'))`, 120),
+    true,
+  );
+  check(
+    'protecting a name rescans and drops its row',
+    await waitFor(cdp, `document.querySelector('.head p b')?.textContent === '1'`, 200),
+    true,
+  );
+  check(
+    'the protected row is really gone from the preview',
+    await evaluate(cdp, `[...document.querySelectorAll('.tname')].some((el) => el.textContent.includes('alpha'))`),
+    false,
+  );
+  await evaluate(cdp, `document.querySelector('.protect-chips button[aria-label="Stop protecting alpha_a1b2c3"]')?.click()`);
+  check(
+    'removing the protection brings the row back',
+    await waitFor(cdp, `document.querySelector('.head p b')?.textContent === '2'`, 200),
+    true,
+  );
+  await evaluate(cdp, `${barButton('Protected (0)')}?.click()`);
+  await sleep(200);
+
+  console.log('\n=== the revert preview resolves moved ancestors, row by row ===');
+
+  const undoDir = path.join(SANDBOX, 'Undo Town');
+  await mkdir(path.join(undoDir, 'nest_aa11bb', 'kid_bb22cc'), { recursive: true });
+  await writeFile(path.join(undoDir, 'nest_aa11bb', 'kid_bb22cc', 'leaf.txt'), 'x');
+  await evaluate(cdp, `window.__renamerOpenFolder(${JSON.stringify(undoDir)}).then(() => true)`);
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.seg button')].find((b) => b.textContent.trim() === 'Folders')?.click()`,
+  );
+  check(
+    'the undo folder shows two targets',
+    await waitFor(cdp, `document.querySelector('.head p b')?.textContent === '2'`, 200),
+    true,
+  );
+  await evaluate(cdp, `${barButton('Select window')}?.click()`);
+  await sleep(200);
+  await evaluate(cdp, `document.querySelector('.footer .primary')?.click()`);
+  check(
+    'the nested rename lands',
+    await waitFor(cdp, `document.querySelector('.notice.ok')?.textContent?.includes('Renamed 2 items')`, 200),
+    true,
+  );
+  check(
+    'both folders carry their new names',
+    existsSync(path.join(undoDir, 'nest', 'kid')),
+    true,
+  );
+
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.tabs button')].find((b) => b.textContent.trim() === 'Undo history')?.click()`,
+  );
+  check(
+    'the undo run is listed',
+    await waitFor(cdp, `document.querySelectorAll('.hist-list > li').length > 0`, 120),
+    true,
+  );
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.hist-list button')].find((b) => b.textContent.trim() === 'Preview revert')?.click()`,
+  );
+  check(
+    'the revert preview is ready with both rows ticked',
+    await waitFor(
+      cdp,
+      `document.querySelectorAll('.rrow input.box').length === 2
+        && [...document.querySelectorAll('.rrow input.box')].every((b) => b.checked)`,
+      200,
+    ),
+    true,
+  );
+  check(
+    'the child resolves under its renamed parent',
+    await evaluate(
+      cdp,
+      `[...document.querySelectorAll('.rrow .from')].some((el) => el.title.endsWith('nest\\\\kid'))`,
+    ),
+    true,
+  );
+
+  // Per-row revert: uncheck the child, revert only the parent.
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.rrow input.box')].find((b) => b.getAttribute('aria-label') === 'Select kid')?.click()`,
+  );
+  await sleep(150);
+  check(
+    'the button counts only the selected row',
+    await evaluate(cdp, `document.querySelector('.hist-actions .primary')?.textContent?.trim()`),
+    'Revert 1 selected row',
+  );
+  await evaluate(cdp, `document.querySelector('.hist-actions .primary')?.click()`);
+  check(
+    'the partial revert reports one rename',
+    await waitFor(cdp, `document.querySelector('.notice.ok')?.textContent?.includes('Reverted 1 rename(s)')`, 200),
+    true,
+  );
+  check(
+    'only the selected row went back',
+    existsSync(path.join(undoDir, 'nest_aa11bb')) && !existsSync(path.join(undoDir, 'nest_aa11bb', 'kid_bb22cc')),
+    true,
+  );
+
+  // Reopening the preview must not offer the already-reverted row again.
+  // The panel stayed open through the revert, and the automatic rescan keeps
+  // it busy, so wait for the buttons to re-enable before closing.
+  check(
+    'the panel unlocks after the revert',
+    await waitFor(
+      cdp,
+      `[...document.querySelectorAll('.hist-list button')].some((b) => b.textContent.trim() === 'Close' && !b.disabled)`,
+      200,
+    ),
+    true,
+  );
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.hist-list button')].find((b) => b.textContent.trim() === 'Close')?.click()`,
+  );
+  await sleep(150);
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.hist-list button')].find((b) => b.textContent.trim() === 'Preview revert')?.click()`,
+  );
+  check(
+    'the reverted row is blocked in the next preview',
+    await waitFor(
+      cdp,
+      `[...document.querySelectorAll('.rrow')].some((row) => row.textContent.includes('No longer on disk'))`,
+      200,
+    ),
+    true,
+  );
+
+  console.log('\n=== a target past the Windows path limit is caught before apply ===');
+
+  // The revert section left the app on the history tab; the guard is a
+  // preview feature, so go back first.
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.tabs button')].find((b) => b.textContent.trim() === 'Preview')?.click()`,
+  );
+  check(
+    'the preview toolbar is back',
+    await waitFor(cdp, `Boolean(document.querySelector('.bar-right'))`, 120),
+    true,
+  );
+
+  // The folder's own path is near the limit; its rename crosses it.
+  const longBase = 'x'.repeat(240);
+  await mkdir(path.join(undoDir, `${longBase}_ee44ff`), { recursive: true });
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('[aria-label="Rule for"] button')].find((b) => b.textContent.trim() === 'Folders')?.click()`,
+  );
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.modes button')].find((b) => b.textContent.trim() === 'Regex')?.click()`,
+  );
+  await evaluate(cdp, setRule('^(?<base>.+)_[0-9a-f]{6}$'));
+  await evaluate(cdp, `${barButton('Rescan')}?.click()`);
+  check(
+    'the rescan with the long folder finishes',
+    await waitFor(
+      cdp,
+      `[...document.querySelectorAll('.bar-right button')].some((b) => b.textContent.trim() === 'Rescan')`,
+      300,
+    ),
+    true,
+  );
+  await sleep(300);
+  check(
+    'the preview warns about the path limit',
+    await evaluate(
+      cdp,
+      `document.querySelector('.notice.error')?.textContent?.includes('would exceed the Windows path limit') ?? false`,
+    ),
+    true,
+  );
+  await evaluate(cdp, `${barButton('Select window')}?.click()`);
+  await sleep(200);
+  // Only nest_aa11bb is a target here: kid was left renamed by the partial
+  // revert and no longer matches the rule.
+  check(
+    'the too-long row is not offered as a target',
+    await evaluate(cdp, `document.querySelector('.footer .lede b')?.textContent`),
+    '1',
+  );
 
   const errors = cdp.events.filter(
     (event) =>
