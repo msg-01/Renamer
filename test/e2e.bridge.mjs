@@ -198,11 +198,17 @@ async function main() {
 
   const preview = await evaluate(
     cdp,
-    `window.renamer.readRun({ logPath: ${JSON.stringify(runs[0]?.logPath)} })`,
+    `window.renamer.previewRevert({ logPath: ${JSON.stringify(runs[0]?.logPath)} })`,
   );
-  check('preview rows returned', preview.length, 4);
-  check('preview rows are revertible', preview.filter((r) => r.status === 'OK').length, 4);
-  check('preview keeps the original name', preview.some((r) => r.newName === 'photo.jpg'), true);
+  check('preview plan returned', preview?.rows?.length, 4);
+  check('preview rows are revertible', preview.rows.filter((r) => r.status === 'OK').length, 4);
+  check('preview rows are unblocked', preview.rows.filter((r) => r.blocked).length, 0);
+  check('preview keeps the original name', preview.rows.some((r) => r.restoreName === 'photo_abc123.jpg'), true);
+  check(
+    'preview resolves the renamed path',
+    preview.rows.some((r) => r.currentPath.endsWith('photo.jpg')),
+    true,
+  );
 
   const reverted = await evaluate(
     cdp,

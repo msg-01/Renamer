@@ -460,15 +460,17 @@ function registerIpc(settingsStore: SettingsStore): void {
 
       // The never-rename list is enforced here as well as at scan time: a
       // preview scanned before a name was protected must not be able to
-      // rename it anyway. Protected rows are skipped, not failed, so the rest
-      // of the batch still runs.
+      // rename it anyway. The check keys on basename(oldPath) — the disk
+      // identity main resolved itself — not on the renderer-supplied
+      // oldName, which an IPC caller could set to anything. Protected rows
+      // are skipped, not failed, so the rest of the batch still runs.
       const settings = await settingsStore.load();
       const protectedSet = new Set(settings.protectedNames.map((n) => n.toLowerCase()));
       const guarded =
         protectedSet.size === 0
           ? items
           : items.map((item) =>
-              protectedSet.has(item.oldName.toLowerCase())
+              protectedSet.has(basename(item.oldPath).toLowerCase())
                 ? { ...item, status: 'SKIPPED' as const, error: 'Name is protected' }
                 : item,
             );

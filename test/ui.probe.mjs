@@ -2480,7 +2480,9 @@ async function main() {
 
   // A view first mounted while the filter hides everything used to stay
   // capped at the 24-row first paint once rows returned; the layout-effect
-  // measurement must recover the real window.
+  // measurement must recover the real window. The expected size comes from
+  // the live viewport (ceil(sheet/row) + 2×10 overscan, the hook's own
+  // formula), so the check does not depend on the OS window height.
   await evaluate(cdp, setFilterText('zzz-no-match'));
   await evaluate(cdp, tab('Diff'));
   await sleep(200);
@@ -2488,7 +2490,17 @@ async function main() {
   await sleep(400);
   check(
     'a view first mounted empty recovers its window',
-    await evaluate(cdp, `document.querySelectorAll('.drow').length > 24`),
+    await evaluate(
+      cdp,
+      `(() => {
+        const sheet = document.querySelector('.sheet')?.clientHeight ?? 0;
+        const row = document.querySelector('.drow')?.getBoundingClientRect().height ?? 0;
+        if (!sheet || !row) return false;
+        const expected = Math.ceil(sheet / row) + 20;
+        const mounted = document.querySelectorAll('.drow').length;
+        return Math.abs(mounted - expected) <= 2;
+      })()`,
+    ),
     true,
   );
   await evaluate(cdp, tab('Tree'));
