@@ -628,8 +628,13 @@ export default function App() {
 
       // Feature 38: dry-run the candidate over the last scan's names BEFORE
       // the rescan replaces them, so the counts describe the names the user
-      // was looking at when they wrote the examples.
-      const preview = await window.renamer.previewInference({ rule: result.rule });
+      // was looking at when they wrote the examples. The candidate belongs to
+      // the active slot, so per-type setups never preview the other type.
+      const preview = await window.renamer.previewInference({
+        rule: result.rule,
+        rootPath: rootPath ?? '',
+        itemType: slotTypeFor(scope, current) === 'files' ? 'file' : 'directory',
+      });
 
       if (result.rule.kind === 'pattern') {
         updateSlot({

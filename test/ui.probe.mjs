@@ -2163,7 +2163,7 @@ async function main() {
     'the disagreeing example is shown',
     await waitFor(
       cdp,
-      `(document.querySelector('[data-testid="infer-conflict"]')?.textContent ?? '').includes('Example 3')`,
+      `(document.querySelector('[data-testid="infer-conflict"]')?.textContent ?? '').includes('Examples 1 and 3')`,
       200,
     ),
     true,

@@ -464,12 +464,14 @@ export function Rail({
                   {' → '}
                   <code>{slot.inferProblem.conflict.desired}</code>
                 </p>
-                <p style={{ margin: '4px 0 0' }}>
-                  disagrees with{' '}
-                  <code>{slot.inferProblem.conflict.otherCurrent}</code>
-                  {' → '}
-                  <code>{slot.inferProblem.conflict.otherDesired}</code>
-                </p>
+                {slot.inferProblem.conflict.otherCurrent !== undefined && (
+                  <p style={{ margin: '4px 0 0' }}>
+                    disagrees with{' '}
+                    <code>{slot.inferProblem.conflict.otherCurrent}</code>
+                    {' → '}
+                    <code>{slot.inferProblem.conflict.otherDesired}</code>
+                  </p>
+                )}
               </div>
             )}
             {slot.inferProblem.kind === 'cannot-express' && (

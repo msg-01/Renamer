@@ -217,13 +217,17 @@ export interface InferRequest {
  * Showing the disagreement beats making the user guess which example is off.
  */
 export interface InferConflict {
-  /** The example that disagrees with the rest. */
+  /** The example inference was processing when the rule stopped fitting. */
   current: string;
   desired: string;
-  /** An example the conflicting one cannot be reconciled with. */
-  otherCurrent: string;
-  otherDesired: string;
-  /** Plain-language reason the two cannot share one rule. */
+  /**
+   * An earlier example this one PROVENLY cannot share a rule with. Omitted
+   * when no pair is demonstrably incompatible — the report then says only
+   * where inference first failed, without blaming a pair it has not proven.
+   */
+  otherCurrent?: string;
+  otherDesired?: string;
+  /** Plain-language reason, matching which fields are present. */
   why: string;
 }
 
@@ -260,6 +264,17 @@ export type InferResult =
 /** Feature 38: dry-run a candidate rule over the last scan's names. */
 export interface InferPreviewRequest {
   rule: RuleSpec;
+  /**
+   * The root the preview is about. Main previews only when its snapshot for
+   * this sender was completed against the same root — never another window's
+   * or another folder's names.
+   */
+  rootPath: string;
+  /**
+   * Which type the candidate belongs to. Per-type inference edits one slot,
+   * so the preview must not "rename" the other type's items.
+   */
+  itemType?: ItemType;
 }
 
 export interface InferPreviewSample {

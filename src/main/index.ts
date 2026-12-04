@@ -47,6 +47,14 @@ const approvedRoots = new Set<string>();
  * (or with a reloaded renderer that restarted its counter at zero).
  */
 const activeScans = new Map<string, () => void>();
+
+/**
+ * The last FULLY completed scan per renderer window, for the inference
+ * preview. Written only after traversal AND target checks both finish
+ * uncancelled, and dropped after any apply/revert that could move the names.
+ * Keyed by sender so one window can never preview another window's names.
+ */
+const scanSnapshots = new Map<number, { rootPath: string; items: RenameItem[] }>();
 const scanKey = (senderId: number, scanId: number) => `${senderId}:${scanId}`;
 
 const errorMessage = (cause: unknown): string =>
@@ -362,6 +370,11 @@ function registerIpc(settingsStore: SettingsStore): void {
 
       approvedRoots.add(rootPath.toLowerCase());
 
+      // Commit the preview snapshot only now: a response marked cancelled or
+      // error must never replace the previous completed scan.
+      scanSnapshots.set(event.sender.id, { rootPath, items });
+      event.sender.once('destroyed', () => scanSnapshots.delete(event.sender.id));
+
       return { rootPath, items, collisions, existing, ruleGaps };
     } catch (cause) {
       if (cause instanceof ScanCancelledError) {
@@ -429,9 +442,27 @@ function registerIpc(settingsStore: SettingsStore): void {
     ),
   );
 
-  ipcMain.handle('rule:previewInference', (_event, request: InferPreviewRequest) =>
-    Renamer.previewInference(request?.rule),
-  );
+  ipcMain.handle('rule:previewInference', (event, request: InferPreviewRequest) => {
+    const empty = { total: 0, matched: 0, unchanged: 0, samples: [] };
+    const snapshot = scanSnapshots.get(event.sender.id);
+    const root = typeof request?.rootPath === 'string' ? normalizeDir(request.rootPath) : '';
+
+    // The preview is only ever about THIS window's completed scan of THIS
+    // root. Anything else gets an honest error, not unrelated filenames.
+    if (!snapshot || !root || snapshot.rootPath !== root) {
+      return { ...empty, error: 'Scan this folder first; the preview uses its names.' };
+    }
+
+    try {
+      const itemType =
+        request?.itemType === 'file' || request?.itemType === 'directory'
+          ? request.itemType
+          : undefined;
+      return Renamer.previewInference(request?.rule, snapshot.items, itemType);
+    } catch (cause) {
+      return { ...empty, error: errorMessage(cause) };
+    }
+  });
 
   ipcMain.handle('fs:apply', async (event, request: ApplyRequest): Promise<RenameResult> => {
     const failed = (error: string): RenameResult => ({
@@ -524,6 +555,10 @@ function registerIpc(settingsStore: SettingsStore): void {
         if (!result.verification.ok) result.success = false;
       }
 
+      // Names on disk may have moved: the preview snapshot is stale until
+      // the next completed scan. A dry run moves nothing and keeps it.
+      if (!dryRun) scanSnapshots.delete(event.sender.id);
+
       return result;
     } catch (cause) {
       return failed(errorMessage(cause));
@@ -536,7 +571,7 @@ function registerIpc(settingsStore: SettingsStore): void {
     return listRuns(normalizeDir(rootPath));
   });
 
-  ipcMain.handle('fs:revert', async (_event, request: RevertRequest): Promise<RenameResult> => {
+  ipcMain.handle('fs:revert', async (event, request: RevertRequest): Promise<RenameResult> => {
     const failed = (error: string): RenameResult => ({
       success: false,
       renamedCount: 0,
@@ -559,7 +594,10 @@ function registerIpc(settingsStore: SettingsStore): void {
         ? request.only.filter((key): key is string => typeof key === 'string')
         : undefined;
 
-      return await Renamer.revertJournal(logPath, only);
+      const result = await Renamer.revertJournal(logPath, only);
+      // A revert moves names too: the preview snapshot is stale from here.
+      scanSnapshots.delete(event.sender.id);
+      return result;
     } catch (cause) {
       return failed(errorMessage(cause));
     }

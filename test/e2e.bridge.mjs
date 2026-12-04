@@ -440,7 +440,7 @@ async function main() {
   );
   const inferDry = await evaluate(
     cdp,
-    `window.renamer.previewInference({ rule: { kind: 'pattern', pattern: '^(?<base>.+)_[0-9a-f]{6}$' } })`,
+    `window.renamer.previewInference({ rule: { kind: 'pattern', pattern: '^(?<base>.+)_[0-9a-f]{6}$' }, rootPath: ${root} })`,
   );
   check('the preview totals the scanned rows', inferDry.total, inferDryScan.items.length);
   check(
@@ -454,6 +454,19 @@ async function main() {
     inferDryScan.items.filter((item) => item.matched && item.newName === item.oldName).length,
   );
   check('samples are capped at eight', inferDry.samples.length <= 8, true);
+
+  const wrongRoot = await evaluate(
+    cdp,
+    `window.renamer.previewInference({ rule: { kind: 'pattern', pattern: '^(?<base>.+)$' }, rootPath: 'C:\\\\' })`,
+  );
+  check('another root gets an error, not names', !!wrongRoot.error, true);
+  check('another root previews nothing', wrongRoot.total, 0);
+
+  const malformedPreview = await evaluate(
+    cdp,
+    `window.renamer.previewInference({ rule: { kind: 'replace', steps: [{ kind: 'strip', characters: 1, replace: '' }] }, rootPath: ${root} })`,
+  );
+  check('a malformed step over IPC is an error result', !!malformedPreview.error, true);
 
   const rulesScan = await evaluate(
     cdp,

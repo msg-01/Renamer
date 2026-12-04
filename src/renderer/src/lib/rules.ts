@@ -152,6 +152,9 @@ export function copyStepsToSlot(state: RuleState, target: RuleType): RuleState {
       stepsSource: 'typed',
       inferProblem: null,
       note: null,
+      // The copied steps are a different rule: the old evidence is not about it.
+      inferConfidence: null,
+      inferPreview: null,
     },
   };
 }

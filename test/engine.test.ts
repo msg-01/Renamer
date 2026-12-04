@@ -2283,7 +2283,8 @@ async function main() {
     if (!result.ok) {
       check('a conflict is reported', !!result.conflict, true);
       check('the conflict is the third example', result.conflict?.current, 'Other_thing_cccccc');
-      check('the why names the example', result.conflict?.why.includes('Example 3'), true);
+      check('the why names the proven pair', result.conflict?.why.includes('Examples 1 and 3'), true);
+      check('the other example is the proven one', result.conflict?.otherCurrent, 'Chapter 1_aaaaaa');
     }
 
     const replaceConflict = Renamer.inferRule(
@@ -2297,20 +2298,46 @@ async function main() {
     check('the replace triple fails', replaceConflict.ok, false);
     if (!replaceConflict.ok) {
       check('the replace conflict is the third example', replaceConflict.conflict?.current, 'Ep3');
-      check('the replace why names the example', replaceConflict.conflict?.why.includes('Example 3'), true);
+      check('the replace why names the proven pair', replaceConflict.conflict?.why.includes('Examples 1 and 3'), true);
+      check('the replace other example is proven', replaceConflict.conflict?.otherCurrent, 'Ep1');
+    }
+
+    // Review counterexample: examples 2+3 DO share a rule, so the report must
+    // not blame that pair. The genuinely incompatible pair is 1+3.
+    const notNearest = Renamer.inferRule(
+      [
+        { current: 'Y_bbbbbb', desired: 'Y' },
+        { current: 'a_aaaaaa', desired: 'a' },
+        { current: 'a_aaaaaX', desired: 'X' },
+      ],
+      'pattern',
+    );
+    check('the counterexample fails as a set', notNearest.ok, false);
+    if (!notNearest.ok) {
+      check(
+        'a compatible pair can still generate a rule',
+        !!Renamer.generateSmartRuleFromExamples([
+          { current: 'a_aaaaaa', desired: 'a' },
+          { current: 'a_aaaaaX', desired: 'X' },
+        ]),
+        true,
+      );
+      check('the blame lands on the incompatible pair', notNearest.conflict?.otherCurrent, 'Y_bbbbbb');
+      check('not on the compatible neighbour', notNearest.conflict?.otherCurrent === 'a_aaaaaa', false);
     }
   }
 
-  console.log('\n=== 33. the inference preview dry-runs the last scan ===');
+  console.log('\n=== 33. the inference preview dry-runs a supplied name set ===');
   {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'renamer-infer-preview-'));
     await fs.writeFile(path.join(dir, 'Chapter 1_aaaaaa.txt'), 'a');
     await fs.writeFile(path.join(dir, 'Chapter 2_bbbbbb.txt'), 'b');
     await fs.writeFile(path.join(dir, 'plain.txt'), 'c');
-    await Renamer.scan(dir, { pattern: HASH_RULE, scope: 'files' });
+    await fs.mkdir(path.join(dir, 'Folder'));
+    const items = await Renamer.scan(dir, { pattern: HASH_RULE, scope: 'both' });
 
-    const preview = Renamer.previewInference({ kind: 'pattern', pattern: HASH_RULE });
-    check('the preview sees every scanned item', preview.total, 3);
+    const preview = Renamer.previewInference({ kind: 'pattern', pattern: HASH_RULE }, items);
+    check('the preview sees every supplied item', preview.total, 4);
     check('two names would change', preview.matched, 2);
     check('samples show real renames', preview.samples.length, 2);
     check(
@@ -2319,18 +2346,51 @@ async function main() {
       true,
     );
 
-    const replacePreview = Renamer.previewInference({
-      kind: 'replace',
-      steps: [{ find: 'Chapter', replace: 'Ch', regex: false }],
-    });
+    const replacePreview = Renamer.previewInference(
+      { kind: 'replace', steps: [{ find: 'Chapter', replace: 'Ch', regex: false }] },
+      items,
+    );
     check('a replace rule renames the two chapters', replacePreview.matched, 2);
-    check('the non-matching name is unchanged, not renamed', replacePreview.unchanged, 1);
+    check('non-changing names are unchanged, not matched', replacePreview.unchanged, 2);
 
-    const bad = Renamer.previewInference({ kind: 'pattern', pattern: '(?<base>' });
+    // Per-type: a candidate for the files slot never touches folder items.
+    const filesOnly = Renamer.previewInference(
+      { kind: 'replace', steps: [{ find: '^(.+)$', replace: 'X$1', regex: true }] },
+      items,
+      'file',
+    );
+    check('a per-type preview counts only that type', filesOnly.total, 3);
+    check('and renames only files', filesOnly.samples.every((s) => s.oldName !== 'Folder'), true);
+
+    // Empty output is a match with no change, exactly as the scan classifies it.
+    const emptyOut = Renamer.previewInference(
+      { kind: 'replace', steps: [{ find: '^Folder$', replace: '', regex: true }] },
+      items,
+    );
+    check('an empty rewrite is unchanged, like the scan says', emptyOut.unchanged >= 1, true);
+    check('an empty rewrite is not a rename', emptyOut.samples.every((s) => s.oldName !== 'Folder'), true);
+    const emptyOutScan = await Renamer.scan(dir, {
+      rules: { folders: { kind: 'replace', steps: [{ find: '^Folder$', replace: '', regex: true }] } },
+      scope: 'folders',
+    });
+    check(
+      'the scan agrees: matched, no change',
+      emptyOutScan.every((i) => i.matched && i.newName === i.oldName),
+      true,
+    );
+
+    const bad = Renamer.previewInference({ kind: 'pattern', pattern: '(?<base>' }, items);
     check('a broken regex is an error, not a crash', !!bad.error, true);
     check('a broken regex reports zero counts', bad.matched, 0);
 
-    const empty = Renamer.previewInference({ kind: 'replace', steps: [] });
+    const malformed = Renamer.previewInference(
+      { kind: 'replace', steps: [{ kind: 'strip', characters: 1, replace: '' } as never] },
+      items,
+    );
+    check('a malformed step is an error result', !!malformed.error, true);
+    check('a malformed step does not throw or count', malformed.matched, 0);
+
+    const empty = Renamer.previewInference({ kind: 'replace', steps: [] }, items);
     check('an empty rule is an error', empty.error, 'The rule is empty.');
   }
 
@@ -2347,6 +2407,32 @@ async function main() {
       true,
     );
     check('renumbering is refused, not guessed', result.ok, false);
+  }
+
+  console.log('\n=== 35. copying steps retires the old evidence ===');
+  {
+    const state = initialRuleState();
+    const evidence = { score: 0.9, examples: 3, level: 'high' as const };
+    const previewState = { total: 5, matched: 2, unchanged: 1, samples: [] };
+    const withEvidence = {
+      ...state,
+      active: 'files' as const,
+      files: {
+        ...state.files,
+        steps: [{ find: 'a', replace: 'b', regex: false }],
+        inferConfidence: evidence,
+      },
+      folders: {
+        ...state.folders,
+        inferConfidence: evidence,
+        inferPreview: previewState,
+      },
+    };
+    const copied = copyStepsToSlot(withEvidence, 'folders');
+    check('the steps really copied', copied.folders.steps.length, 1);
+    check('the target confidence is retired', copied.folders.inferConfidence, null);
+    check('the target preview is retired', copied.folders.inferPreview, null);
+    check('the source evidence is untouched', copied.files.inferConfidence, evidence);
   }
 
   console.log(`\n${failures === 0 ? 'ALL TESTS PASSED' : `${failures} TEST(S) FAILED`}`);
