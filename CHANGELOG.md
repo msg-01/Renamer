@@ -4,6 +4,22 @@ All notable changes to Renamer are documented here. Each entry shows what
 changed since the previous release. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.6.0] — 2026-12-04
+
+### What's new since v0.5.0
+
+#### Intelligence
+
+- **Sequence detection** — names like `Ep1…Ep12` are recognised as one literal with a varying number. Relaxed inference offers a step that rewrites the literal and keeps the number, including 1 → 2 digit zero-padding (`Ep8` → `Episode 08`).
+- **Date-format detection** — packed dates such as `20250101` become `2025-01-01` with a single regex step, and any surrounding text (`photo_20250101`) is kept.
+- **Try again with looser rules** — when inference says "cannot express", a new button retries with sequence and date shapes enabled. Relaxed answers are still verified against every example before they are offered, and renumbering is refused rather than guessed.
+- **Per-example breakdown** — a failing inference now names the example that disagrees, shows it next to the example it conflicts with, and tells you which one to check for a typo. Pairs are only named when inference fails on just those two; otherwise it says where inference first failed, without guessing blame.
+- **Confidence score** — every inferred rule carries high / medium / low confidence based on how many examples support it. Rules found through relaxation are downgraded one level.
+- **Inference preview** — a candidate rule is dry-run over the scanned names before you accept it: "N of M would change", with up to eight sample renames. Read only — nothing touches the disk and no journal is written. Per-type rules preview only their own type, and the preview answers from your last completed scan of that folder.
+- **More examples** — up to ten example pairs (was three), for hard cases where three pairs underdetermine the rule.
+
+[Full Changelog: v0.5.0...v0.6.0](https://github.com/msg-01/Renamer/compare/v0.5.0...v0.6.0)
+
 ## [0.5.0] — 2026-12-03
 
 ### What's new since v0.4.0
