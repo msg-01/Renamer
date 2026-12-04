@@ -205,6 +205,40 @@ export interface InferRequest {
   examples: SmartRuleRequest[];
   /** Which rule language to try. */
   mode: 'pattern' | 'replace';
+  /**
+   * Retry with looser constraints: sequence and date shapes join the search.
+   * The plain pass stays strict; relaxation is an explicit second try.
+   */
+  relaxed?: boolean;
+}
+
+/**
+ * When inference fails, the first pair of examples that cannot be reconciled.
+ * Showing the disagreement beats making the user guess which example is off.
+ */
+export interface InferConflict {
+  /** The example that disagrees with the rest. */
+  current: string;
+  desired: string;
+  /** An example the conflicting one cannot be reconciled with. */
+  otherCurrent: string;
+  otherDesired: string;
+  /** Plain-language reason the two cannot share one rule. */
+  why: string;
+}
+
+/**
+ * How strongly the examples support the inferred rule.
+ *
+ * `score` is 1 only when every example is reproduced AND the shape is not
+ * underdetermined; a rule built from one example can never be `high`.
+ */
+export interface InferConfidence {
+  /** 0–1. */
+  score: number;
+  /** Examples that back the rule. */
+  examples: number;
+  level: 'high' | 'medium' | 'low';
 }
 
 /**
@@ -215,12 +249,36 @@ export interface InferRequest {
  * old single `ambiguous` flag could not tell them apart.
  */
 export type InferResult =
-  | { ok: true; rule: RuleSpec; note?: string }
+  | { ok: true; rule: RuleSpec; note?: string; confidence?: InferConfidence }
   | {
       ok: false;
       reason: 'need-more' | 'cannot-express';
       message: string;
+      conflict?: InferConflict;
     };
+
+/** Feature 38: dry-run a candidate rule over the last scan's names. */
+export interface InferPreviewRequest {
+  rule: RuleSpec;
+}
+
+export interface InferPreviewSample {
+  oldName: string;
+  newName: string;
+}
+
+export interface InferPreviewResult {
+  /** In-scope items the last scan returned. */
+  total: number;
+  /** Items the rule would rename. */
+  matched: number;
+  /** Items the rule matches but leaves unchanged. */
+  unchanged: number;
+  /** Up to 8 example renames, for a quick eyeball check. */
+  samples: InferPreviewSample[];
+  /** Set when the rule itself is unusable; counts are then all zero. */
+  error?: string;
+}
 
 /**
  * How a scan's depth window is interpreted.
@@ -384,6 +442,12 @@ export interface RenamerApi {
    * cannot when it cannot. Never returns a rule that fails its own examples.
    */
   inferRule(request: InferRequest): Promise<InferResult>;
+  /**
+   * Dry-runs a candidate rule over the names the last scan returned: how many
+   * it would rename, how many it would leave alone, and a few samples. Read
+   * only — nothing touches the disk and no journal is written.
+   */
+  previewInference(request: InferPreviewRequest): Promise<InferPreviewResult>;
   apply(request: ApplyRequest): Promise<RenameResult>;
   /** Old paths whose edited target already exists on disk. */
   checkTargets(request: TargetCheckRequest): Promise<string[]>;

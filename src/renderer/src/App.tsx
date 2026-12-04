@@ -549,10 +549,20 @@ export default function App() {
     const type = slotTypeFor(scope, current);
     const mirror = scope === 'both' && current.sameRule;
 
+    // Inference evidence belongs to the rule it was computed for. Any edit to
+    // the rule itself retires the confidence and the preview, unless the
+    // caller is the inference flow explicitly supplying fresh ones.
+    const touchesRule = 'pattern' in patch || 'steps' in patch || 'mode' in patch;
+    const withEvidence: Partial<RuleSlot> =
+      touchesRule && !('inferConfidence' in patch)
+        ? { ...patch, inferConfidence: null, inferPreview: null }
+        : patch;
+
     applyRules({
       ...current,
-      files: mirror || type === 'files' ? { ...current.files, ...patch } : current.files,
-      folders: mirror || type === 'folders' ? { ...current.folders, ...patch } : current.folders,
+      files: mirror || type === 'files' ? { ...current.files, ...withEvidence } : current.files,
+      folders:
+        mirror || type === 'folders' ? { ...current.folders, ...withEvidence } : current.folders,
     });
   };
 
@@ -596,7 +606,7 @@ export default function App() {
     if (rootPath) void runScan(rootPath, next, scope, depth);
   };
 
-  const inferRule = async (override?: 'pattern' | 'replace') => {
+  const inferRule = async (override?: 'pattern' | 'replace', relaxed = false) => {
     const current = rulesRef.current;
     const source = current[slotTypeFor(scope, current)];
     const filled = source.examples.filter((e) => e.current.trim() && e.desired.trim());
@@ -606,15 +616,20 @@ export default function App() {
 
     setBusy('rule');
     try {
-      const result = await window.renamer.inferRule({ examples: filled, mode });
+      const result = await window.renamer.inferRule({ examples: filled, mode, relaxed });
 
       if (!result.ok) {
         updateSlot({
-          inferProblem: { kind: result.reason, message: result.message },
+          inferProblem: { kind: result.reason, message: result.message, conflict: result.conflict },
           note: null,
         });
         return;
       }
+
+      // Feature 38: dry-run the candidate over the last scan's names BEFORE
+      // the rescan replaces them, so the counts describe the names the user
+      // was looking at when they wrote the examples.
+      const preview = await window.renamer.previewInference({ rule: result.rule });
 
       if (result.rule.kind === 'pattern') {
         updateSlot({
@@ -622,13 +637,20 @@ export default function App() {
           patternSource: 'inferred',
           inferProblem: null,
           note: result.note ?? null,
+          inferConfidence: result.confidence ?? null,
+          inferPreview: preview,
         });
       } else {
         updateSlot({
+          // Relaxed pattern inference can answer with a Replace rule; the
+          // editor must switch modes or the new steps would be invisible.
+          ...(source.mode !== 'replace' ? { mode: 'replace' as const } : {}),
           steps: result.rule.steps,
           stepsSource: 'inferred',
           inferProblem: null,
           note: result.note ?? null,
+          inferConfidence: result.confidence ?? null,
+          inferPreview: preview,
         });
       }
 
@@ -1102,7 +1124,7 @@ export default function App() {
           onSameRule={changeSameRule}
           onActiveType={changeActiveType}
           onCopySteps={copyStepsTo}
-          onInfer={() => void inferRule()}
+          onInfer={(relaxed) => void inferRule(undefined, relaxed)}
           ruleGaps={scan?.ruleGaps ?? []}
           presets={presets}
           onSavePreset={savePreset}

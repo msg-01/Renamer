@@ -10,6 +10,9 @@ import type {
   ItemScope,
   ItemType,
   DepthMode,
+  InferConfidence,
+  InferConflict,
+  InferPreviewResult,
   InferResult,
   ReplaceStep,
   RuleSpec,
@@ -248,6 +251,140 @@ function affixCandidates(current: string, desired: string): Affix[] {
 
 type ProgressFn = (done: number, total: number, item: RenameItem) => void;
 
+/** A stem parsed as literal prefix + digit run + literal suffix. */
+interface SequencePart {
+  literal: string;
+  digits: string;
+  suffix: string;
+}
+
+function sequencePart(value: string): SequencePart | null {
+  const m = /^(.*?)(\d+)(.*)$/.exec(value);
+  return m ? { literal: m[1], digits: m[2], suffix: m[3] } : null;
+}
+
+/**
+ * Feature 34: the names are one literal with a varying number in the middle
+ * (`Ep1…Ep12`). Offer a step that rewrites the literal and keeps the number.
+ *
+ * Returns null unless every example fits AND at least two numbers differ:
+ * a sequence of one shape with identical numbers is not a sequence. Padding
+ * is only proposed for the 1 -> 2 digit zero-pad the step language can prove.
+ */
+function detectSequenceRule(examples: SmartRuleRequest[]): ReplaceStep[] | null {
+  const parts = examples.map((e) => ({
+    work: sequencePart(splitExtension(e.current.trim()).stem),
+    want: sequencePart(splitExtension(e.desired.trim()).stem),
+  }));
+  if (parts.length < 2 || parts.some((p) => !p.work || !p.want)) return null;
+  const pairs = parts as Array<{ work: SequencePart; want: SequencePart }>;
+
+  const first = pairs[0].work;
+  if (!pairs.every((p) => p.work.literal === first.literal && p.work.suffix === first.suffix)) {
+    return null;
+  }
+  if (new Set(pairs.map((p) => p.work.digits)).size < 2) return null;
+
+  const wantFirst = pairs[0].want;
+  if (!pairs.every((p) => p.want.literal === wantFirst.literal && p.want.suffix === wantFirst.suffix)) {
+    return null;
+  }
+
+  const literalChanged =
+    first.literal !== wantFirst.literal || first.suffix !== wantFirst.suffix;
+  const sameNumbers = pairs.every((p) => p.work.digits === p.want.digits);
+
+  const steps: ReplaceStep[] = [];
+  if (literalChanged) {
+    if (!first.literal && !first.suffix) return null; // pure digits: no anchor.
+    steps.push({
+      find: `^${escapeRegex(first.literal)}(\\d+)${escapeRegex(first.suffix)}$`,
+      replace: `${escapeReplacement(wantFirst.literal)}$1${escapeReplacement(wantFirst.suffix)}`,
+      regex: true,
+    });
+  }
+
+  if (!sameNumbers) {
+    // Only the 1 -> 2 digit zero-pad is provable with the step language.
+    const padded = pairs.every(
+      (p) => p.work.digits.length < 2 && p.want.digits === p.work.digits.padStart(2, '0'),
+    );
+    if (!padded) return null;
+    if (!wantFirst.literal || wantFirst.suffix) return null;
+    if (literalChanged) {
+      // The rewrite above already runs; padding anchors on the NEW literal.
+      steps.push({
+        find: `${escapeRegex(wantFirst.literal)}(\\d)\\b`,
+        replace: `${escapeReplacement(wantFirst.literal)}0$1`,
+        regex: true,
+      });
+    } else {
+      steps.push({
+        find: `${escapeRegex(first.literal)}(\\d)\\b`,
+        replace: `${escapeReplacement(first.literal)}0$1`,
+        regex: true,
+      });
+    }
+  }
+
+  if (steps.length === 0) return null;
+  return steps;
+}
+
+/**
+ * Feature 35: a packed date (`20250101`) that should become ISO (`2025-01-01`).
+ * One shape only — the examples must show exactly this, digit group by digit
+ * group, so the proposed step is a fact about the examples, not a guess.
+ */
+function detectDateRule(examples: SmartRuleRequest[]): ReplaceStep[] | null {
+  const parsed = examples.map((e) => ({
+    work: /^(.*?)(\d{4})(\d{2})(\d{2})(.*?)$/.exec(splitExtension(e.current.trim()).stem),
+    want: splitExtension(e.desired.trim()).stem,
+  }));
+  if (parsed.length < 1 || parsed.some((p) => !p.work)) return null;
+
+  const first = parsed[0].work!;
+  const literal = first[1];
+  const suffix = first[5];
+  const steps: ReplaceStep[] = [];
+  const proposed: string[] = [];
+
+  for (const p of parsed) {
+    const m = p.work!;
+    if (m[1] !== literal || m[5] !== suffix) return null;
+    const iso = `${m[2]}-${m[3]}-${m[4]}`;
+    // Desired = same prefix + ISO date + same suffix, else it is not this shape.
+    if (p.want !== `${m[1]}${iso}${m[5]}`) return null;
+    proposed.push(`${m[1]}${iso}${m[5]}`);
+  }
+
+  // Nothing changes? Not a rule.
+  if (parsed.every((p, i) => splitExtension(examples[i].current.trim()).stem === proposed[i])) {
+    return null;
+  }
+
+  steps.push({
+    find: `^${escapeRegex(literal)}(\\d{4})(\\d{2})(\\d{2})${escapeRegex(suffix)}$`,
+    replace: `${escapeReplacement(literal)}$1-$2-$3${escapeReplacement(suffix)}`,
+    regex: true,
+  });
+  return steps;
+}
+
+/**
+ * Checks candidate steps against every example on stems only — exactly how
+ * `suggestReplaceSteps` verifies, so both inference paths agree on file and
+ * folder semantics. Returns the index of the first failing example.
+ */
+function verifyStemSteps(examples: SmartRuleRequest[], steps: ReplaceStep[]): number {
+  for (let i = 0; i < examples.length; i++) {
+    const current = splitExtension(examples[i].current.trim()).stem;
+    const desired = splitExtension(examples[i].desired.trim()).stem;
+    if (runStemSteps(current, steps) !== desired) return i;
+  }
+  return -1;
+}
+
 export class Renamer {
   /**
    * Recursively scans a directory for files and/or folders.
@@ -438,7 +575,66 @@ export class Renamer {
       }
     }
 
+    // Remember the names for the inference preview (feature 38). A cancelled
+    // scan never reaches here, so the cache always holds a COMPLETED scan.
+    this.lastScanItems = items;
     return items;
+  }
+
+  /** Names from the last completed scan, for the inference preview. */
+  private static lastScanItems: RenameItem[] = [];
+
+  /**
+   * Feature 38: dry-runs a candidate rule over the last scan's names so the
+   * user sees match/no-match counts before accepting an inferred rule.
+   *
+   * Read only: no disk access, no journal. Numbering steps use per-type
+   * counters, the same convention the scan uses for per-type rules.
+   */
+  static previewInference(spec: RuleSpec | undefined): InferPreviewResult {
+    const empty = { total: 0, matched: 0, unchanged: 0, samples: [] };
+
+    let compiled: CompiledRule | null;
+    try {
+      compiled = this.compileRule(spec, 'Rule');
+    } catch (err) {
+      return { ...empty, error: (err as Error).message };
+    }
+    if (!compiled) return { ...empty, error: 'The rule is empty.' };
+
+    const items = this.lastScanItems;
+    const counters = { file: 0, directory: 0 };
+    let matched = 0;
+    let unchanged = 0;
+    const samples: Array<{ oldName: string; newName: string }> = [];
+
+    for (const item of items) {
+      let newName: string | null = null;
+
+      if (compiled.regex) {
+        const hit = this.matchName(item.oldName, item.type === 'file', compiled.regex);
+        if (hit) {
+          const ext = item.type === 'file' ? path.extname(item.oldName) : '';
+          newName = hit.viaStem ? hit.base + ext : hit.base;
+        }
+      } else {
+        const index = counters[item.type];
+        counters[item.type] += 1;
+        newName = applyReplaceSteps(item.oldName, compiled.steps ?? [], {
+          index,
+          directory: item.type === 'directory',
+        });
+      }
+
+      if (newName && newName !== item.oldName) {
+        matched += 1;
+        if (samples.length < 8) samples.push({ oldName: item.oldName, newName });
+      } else if (newName) {
+        unchanged += 1;
+      }
+    }
+
+    return { total: items.length, matched, unchanged, samples };
   }
 
   /**
@@ -623,7 +819,11 @@ export class Renamer {
    * The distinction matters: "add more examples" is useless advice when the
    * examples already show a rewrite that a single `base` group cannot express.
    */
-  static inferRule(examples: SmartRuleRequest[], mode: 'pattern' | 'replace'): InferResult {
+  static inferRule(
+    examples: SmartRuleRequest[],
+    mode: 'pattern' | 'replace',
+    relaxed = false,
+  ): InferResult {
     const valid = (examples ?? []).filter(
       (example) => example?.current?.trim() && example?.desired?.trim(),
     );
@@ -642,19 +842,34 @@ export class Renamer {
       }
 
       const steps = this.suggestReplaceSteps(valid);
-      if (!steps) {
+      if (steps) {
         return {
-          ok: false,
-          reason: 'cannot-express',
-          message:
-            'These examples do not share one sequence of find → replace steps. Add the steps by hand — the preview shows every name before anything moves.',
+          ok: true,
+          rule: { kind: 'replace', steps },
+          note: 'Generated from your examples. Check the steps and the preview before applying.',
+          confidence: this.inferConfidence(valid.length, false),
         };
       }
 
+      // Relaxed retry: sequence and date shapes join the search.
+      if (relaxed) {
+        const loose = this.inferLooseSteps(valid);
+        if (loose) {
+          return {
+            ok: true,
+            rule: { kind: 'replace', steps: loose },
+            note: 'Found with relaxed matching (sequence/date detection). Check the steps and the preview before applying.',
+            confidence: this.inferConfidence(valid.length, true),
+          };
+        }
+      }
+
       return {
-        ok: true,
-        rule: { kind: 'replace', steps },
-        note: 'Generated from your examples. Check the steps and the preview before applying.',
+        ok: false,
+        reason: 'cannot-express',
+        message:
+          'These examples do not share one sequence of find → replace steps. Add the steps by hand — the preview shows every name before anything moves.',
+        conflict: this.findReplaceConflict(valid),
       };
     }
 
@@ -663,7 +878,28 @@ export class Renamer {
         ? this.generateSmartRule(valid[0])
         : this.generateSmartRuleFromExamples(valid);
 
-    if (pattern) return { ok: true, rule: { kind: 'pattern', pattern } };
+    if (pattern) {
+      return {
+        ok: true,
+        rule: { kind: 'pattern', pattern },
+        confidence: this.inferConfidence(valid.length, false),
+      };
+    }
+
+    // Relaxed retry: the names may be a numbered sequence or a packed date,
+    // which one keep-a-part pattern can never express. The answer is then a
+    // Replace rule; the caller switches the editor to Replace to show it.
+    if (relaxed && valid.length >= 2) {
+      const loose = this.inferLooseSteps(valid);
+      if (loose) {
+        return {
+          ok: true,
+          rule: { kind: 'replace', steps: loose },
+          note: 'This is a sequence/date shape, so it became a Replace rule. Check the steps and the preview before applying.',
+          confidence: this.inferConfidence(valid.length, true),
+        };
+      }
+    }
 
     if (valid.some((example) => !this.isAffixOnly(example))) {
       return {
@@ -671,6 +907,7 @@ export class Renamer {
         reason: 'cannot-express',
         message:
           'These examples rewrite text inside the name, not just a prefix or suffix. One keep-a-part pattern cannot express that — switch to Replace and list the changes.',
+        conflict: this.findPatternConflict(valid),
       };
     }
 
@@ -688,7 +925,80 @@ export class Renamer {
       reason: 'cannot-express',
       message:
         'No single prefix/suffix rule fits all these examples. Use Replace to describe the changes step by step.',
+      conflict: this.findPatternConflict(valid),
     };
+  }
+
+  /**
+   * Relaxed inference: sequence detection, then date detection. Both verify
+   * every example on stems before they are returned, so "relaxed" widens the
+   * search space, never the correctness bar.
+   */
+  private static inferLooseSteps(examples: SmartRuleRequest[]): ReplaceStep[] | null {
+    for (const detect of [detectSequenceRule, detectDateRule]) {
+      const steps = detect(examples);
+      if (steps && verifyStemSteps(examples, steps) === -1) return steps;
+    }
+    return null;
+  }
+
+  /**
+   * Feature 37: evidence strength. The rule already reproduces every example
+   * (that is a hard requirement, not part of the score), so confidence says
+   * how much evidence backs the shape: one example underdetermines any rule,
+   * three or more rarely do. A relaxed success drops one level because the
+   * shape needed a looser search to be found.
+   */
+  private static inferConfidence(examples: number, relaxed: boolean): InferConfidence {
+    const base = examples <= 1 ? 0.4 : examples === 2 ? 0.7 : 0.9;
+    const score = relaxed ? Math.round(base * 0.8 * 100) / 100 : base;
+    const level: InferConfidence['level'] =
+      score >= 0.9 ? 'high' : score >= 0.6 ? 'medium' : 'low';
+    return { score, examples, level };
+  }
+
+  /**
+   * Feature 33: the first example that breaks the pattern, found by growing
+   * the example set until the rule disappears. Pinpoints the typo'd example
+   * instead of leaving the user to guess which one is off.
+   */
+  private static findPatternConflict(valid: SmartRuleRequest[]): InferConflict | undefined {
+    if (valid.length < 2) return undefined;
+    for (let k = 2; k <= valid.length; k++) {
+      if (!this.generateSmartRuleFromExamples(valid.slice(0, k))) {
+        const previous = valid.slice(0, k - 1);
+        if (!this.generateSmartRuleFromExamples(previous) && k > 2) continue;
+        const a = valid[k - 1];
+        const b = valid[k - 2];
+        return {
+          current: a.current,
+          desired: a.desired,
+          otherCurrent: b.current,
+          otherDesired: b.desired,
+          why: `Example ${k} cannot share one prefix/suffix rule with the earlier examples. Check it for a typo.`,
+        };
+      }
+    }
+    return undefined;
+  }
+
+  /** Feature 33, Replace flavour: same growing-set idea with step inference. */
+  private static findReplaceConflict(valid: SmartRuleRequest[]): InferConflict | undefined {
+    if (valid.length < 3) return undefined;
+    for (let k = 3; k <= valid.length; k++) {
+      if (!this.suggestReplaceSteps(valid.slice(0, k))) {
+        const a = valid[k - 1];
+        const b = valid[k - 2];
+        return {
+          current: a.current,
+          desired: a.desired,
+          otherCurrent: b.current,
+          otherDesired: b.desired,
+          why: `Example ${k} cannot share the steps the earlier examples agree on. Check it for a typo.`,
+        };
+      }
+    }
+    return undefined;
   }
 
   /** True when the desired name is a contiguous piece of the current name. */

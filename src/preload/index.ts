@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type {
   ApplyProgress,
   ApplyRequest,
+  InferPreviewRequest,
   InferRequest,
   RenamerApi,
   RevertRequest,
@@ -24,6 +25,8 @@ const api: RenamerApi = {
   generateRuleFromExamples: (examples: SmartRuleRequest[]) =>
     ipcRenderer.invoke('rule:generateFromExamples', examples),
   inferRule: (request: InferRequest) => ipcRenderer.invoke('rule:infer', request),
+  previewInference: (request: InferPreviewRequest) =>
+    ipcRenderer.invoke('rule:previewInference', request),
   apply: (request: ApplyRequest) => ipcRenderer.invoke('fs:apply', request),
   checkTargets: (request: TargetCheckRequest) =>
     ipcRenderer.invoke('fs:checkTargets', request),

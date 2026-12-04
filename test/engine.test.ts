@@ -2143,6 +2143,212 @@ async function main() {
     await exists(path.join(fullDir, 'Beta_bbbbbb')),
   ], [true, true]);
 
+  console.log('\n=== 29. inference confidence says how much evidence there is ===');
+  {
+    const one = Renamer.inferRule(
+      [{ current: 'Chapter 1_bb5ec6', desired: 'Chapter 1' }],
+      'pattern',
+    );
+    check('one example succeeds', one.ok, true);
+    if (one.ok) {
+      check('one example is low confidence', one.confidence?.level, 'low');
+      check('one example scores 0.4', one.confidence?.score, 0.4);
+      check('the example count is reported', one.confidence?.examples, 1);
+    }
+
+    const two = Renamer.inferRule(
+      [
+        { current: 'Chapter 1_bb5ec6', desired: 'Chapter 1' },
+        { current: 'Chapter 2_6ea5c9', desired: 'Chapter 2' },
+      ],
+      'pattern',
+    );
+    check('two examples succeed', two.ok, true);
+    if (two.ok) {
+      check('two examples are medium confidence', two.confidence?.level, 'medium');
+      check('two examples score 0.7', two.confidence?.score, 0.7);
+    }
+
+    const three = Renamer.inferRule(
+      [
+        { current: 'Chapter 1_bb5ec6', desired: 'Chapter 1' },
+        { current: 'Chapter 2_6ea5c9', desired: 'Chapter 2' },
+        { current: 'Chapter 3_def456', desired: 'Chapter 3' },
+      ],
+      'pattern',
+    );
+    check('three examples succeed', three.ok, true);
+    if (three.ok) {
+      check('three examples are high confidence', three.confidence?.level, 'high');
+      check('three examples score 0.9', three.confidence?.score, 0.9);
+    }
+  }
+
+  console.log('\n=== 30. relaxed inference detects a numbering sequence ===');
+  {
+    // Suffix text changes too, which the strict step learner cannot express.
+    const examples = [
+      { current: 'Ep1 X', desired: 'Episode 1 Y' },
+      { current: 'Ep2 X', desired: 'Episode 2 Y' },
+      { current: 'Ep3 X', desired: 'Episode 3 Y' },
+    ];
+    const strict = Renamer.inferRule(examples, 'replace');
+    check('strict inference cannot express the suffix change', strict.ok, false);
+
+    const relaxed = Renamer.inferRule(examples, 'replace', true);
+    check('relaxed inference finds the sequence', relaxed.ok, true);
+    if (relaxed.ok) {
+      check('the answer is a replace rule', relaxed.rule.kind, 'replace');
+      check('relaxed success is downgraded', relaxed.confidence?.level, 'medium');
+      check('relaxed score is 0.72', relaxed.confidence?.score, 0.72);
+      if (relaxed.rule.kind === 'replace') {
+        check(
+          'the sequence steps reproduce every example',
+          examples.map((e) => runStemSteps(e.current, relaxed.rule.kind === 'replace' ? relaxed.rule.steps : [])),
+          examples.map((e) => e.desired),
+        );
+      }
+    }
+
+    // Same shape in pattern mode: the relaxed answer is a Replace rule.
+    const relaxedPattern = Renamer.inferRule(examples, 'pattern', true);
+    check('relaxed pattern inference also finds it', relaxedPattern.ok, true);
+    if (relaxedPattern.ok) {
+      check('pattern mode crosses over to replace', relaxedPattern.rule.kind, 'replace');
+    }
+
+    // No shared literal frame: sequence detection must not fire. (Duplicated
+    // identical examples are answered by the strict literal path first, so
+    // the guard is exercised through varying suffixes instead.)
+    const notASequence = Renamer.inferRule(
+      [
+        { current: 'Ep1 X', desired: 'Episode 1 Y' },
+        { current: 'Ep1 Q', desired: 'Episode 1 W' },
+      ],
+      'replace',
+      true,
+    );
+    check('a sequence needs a shared literal frame', notASequence.ok, false);
+  }
+
+  console.log('\n=== 31. relaxed inference detects a packed date ===');
+  {
+    const examples = [
+      { current: '20250101', desired: '2025-01-01' },
+      { current: '20250202', desired: '2025-02-02' },
+    ];
+    const strict = Renamer.inferRule(examples, 'replace');
+    check('strict inference cannot express the date rewrite', strict.ok, false);
+
+    const relaxed = Renamer.inferRule(examples, 'replace', true);
+    check('relaxed inference finds the date shape', relaxed.ok, true);
+    if (relaxed.ok && relaxed.rule.kind === 'replace') {
+      check(
+        'the date steps produce ISO dates',
+        examples.map((e) => runStemSteps(e.current, relaxed.rule.kind === 'replace' ? relaxed.rule.steps : [])),
+        examples.map((e) => e.desired),
+      );
+    }
+
+    // A date with surrounding literal text keeps that text.
+    const wrapped = Renamer.inferRule(
+      [
+        { current: 'photo_20250101', desired: 'photo_2025-01-01' },
+        { current: 'photo_20250202', desired: 'photo_2025-02-02' },
+      ],
+      'replace',
+      true,
+    );
+    check('a date inside a name is found too', wrapped.ok, true);
+    if (wrapped.ok && wrapped.rule.kind === 'replace') {
+      check(
+        'the surrounding text survives',
+        runStemSteps('photo_20250101', wrapped.rule.steps),
+        'photo_2025-01-01',
+      );
+    }
+  }
+
+  console.log('\n=== 32. a failing inference names the disagreeing example ===');
+  {
+    const result = Renamer.inferRule(
+      [
+        { current: 'Chapter 1_aaaaaa', desired: 'Chapter 1' },
+        { current: 'Chapter 2_bbbbbb', desired: 'Chapter 2' },
+        { current: 'Other_thing_cccccc', desired: 'Totally Different' },
+      ],
+      'pattern',
+    );
+    check('the mismatched triple fails', result.ok, false);
+    if (!result.ok) {
+      check('a conflict is reported', !!result.conflict, true);
+      check('the conflict is the third example', result.conflict?.current, 'Other_thing_cccccc');
+      check('the why names the example', result.conflict?.why.includes('Example 3'), true);
+    }
+
+    const replaceConflict = Renamer.inferRule(
+      [
+        { current: 'Ep1', desired: 'Ep 01' },
+        { current: 'Ep2', desired: 'Ep 02' },
+        { current: 'Ep3', desired: 'Episode 3' },
+      ],
+      'replace',
+    );
+    check('the replace triple fails', replaceConflict.ok, false);
+    if (!replaceConflict.ok) {
+      check('the replace conflict is the third example', replaceConflict.conflict?.current, 'Ep3');
+      check('the replace why names the example', replaceConflict.conflict?.why.includes('Example 3'), true);
+    }
+  }
+
+  console.log('\n=== 33. the inference preview dry-runs the last scan ===');
+  {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'renamer-infer-preview-'));
+    await fs.writeFile(path.join(dir, 'Chapter 1_aaaaaa.txt'), 'a');
+    await fs.writeFile(path.join(dir, 'Chapter 2_bbbbbb.txt'), 'b');
+    await fs.writeFile(path.join(dir, 'plain.txt'), 'c');
+    await Renamer.scan(dir, { pattern: HASH_RULE, scope: 'files' });
+
+    const preview = Renamer.previewInference({ kind: 'pattern', pattern: HASH_RULE });
+    check('the preview sees every scanned item', preview.total, 3);
+    check('two names would change', preview.matched, 2);
+    check('samples show real renames', preview.samples.length, 2);
+    check(
+      'a sample keeps its extension',
+      preview.samples.some((s) => s.oldName === 'Chapter 1_aaaaaa.txt' && s.newName === 'Chapter 1.txt'),
+      true,
+    );
+
+    const replacePreview = Renamer.previewInference({
+      kind: 'replace',
+      steps: [{ find: 'Chapter', replace: 'Ch', regex: false }],
+    });
+    check('a replace rule renames the two chapters', replacePreview.matched, 2);
+    check('the non-matching name is unchanged, not renamed', replacePreview.unchanged, 1);
+
+    const bad = Renamer.previewInference({ kind: 'pattern', pattern: '(?<base>' });
+    check('a broken regex is an error, not a crash', !!bad.error, true);
+    check('a broken regex reports zero counts', bad.matched, 0);
+
+    const empty = Renamer.previewInference({ kind: 'replace', steps: [] });
+    check('an empty rule is an error', empty.error, 'The rule is empty.');
+  }
+
+  console.log('\n=== 34. relaxed inference still verifies every example ===');
+  {
+    // A sequence whose numbers change by more than padding must NOT be
+    // proposed: relaxation widens the search, never the correctness bar.
+    const result = Renamer.inferRule(
+      [
+        { current: 'Ep1 X', desired: 'Episode 5 Y' },
+        { current: 'Ep2 X', desired: 'Episode 9 Y' },
+      ],
+      'replace',
+      true,
+    );
+    check('renumbering is refused, not guessed', result.ok, false);
+  }
+
   console.log(`\n${failures === 0 ? 'ALL TESTS PASSED' : `${failures} TEST(S) FAILED`}`);
   process.exit(failures === 0 ? 0 : 1);
 }

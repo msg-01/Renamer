@@ -408,6 +408,52 @@ async function main() {
   check('replace inference succeeds', replaceInfer.ok, true);
   check('it returns replace steps', replaceInfer.rule?.kind, 'replace');
   check('and enough of them', (replaceInfer.rule?.steps?.length ?? 0) >= 3, true);
+  check('confidence rides a success over IPC', replaceInfer.confidence?.level, 'high');
+
+  const relaxedInfer = await evaluate(
+    cdp,
+    `window.renamer.inferRule({ examples: ${JSON.stringify([
+      { current: 'Ep1 X', desired: 'Episode 1 Y' },
+      { current: 'Ep2 X', desired: 'Episode 2 Y' },
+      { current: 'Ep3 X', desired: 'Episode 3 Y' },
+    ])}, mode: 'replace', relaxed: true })`,
+  );
+  check('relaxed inference succeeds over IPC', relaxedInfer.ok, true);
+  check('the relaxed rule is steps', relaxedInfer.rule?.kind, 'replace');
+  check('relaxed confidence is downgraded', relaxedInfer.confidence?.level, 'medium');
+
+  const conflictedInfer = await evaluate(
+    cdp,
+    `window.renamer.inferRule({ examples: ${JSON.stringify([
+      { current: 'Ep1', desired: 'Ep 01' },
+      { current: 'Ep2', desired: 'Ep 02' },
+      { current: 'Ep3', desired: 'Episode 3' },
+    ])}, mode: 'replace' })`,
+  );
+  check('the failure keeps its reason', conflictedInfer.reason, 'cannot-express');
+  check('the conflict crosses the bridge', conflictedInfer.conflict?.current, 'Ep3');
+
+  // The preview must agree with the scan it dry-runs, row for row.
+  const inferDryScan = await evaluate(
+    cdp,
+    `window.renamer.scan({ rootPath: ${root}, scope: 'files', pattern: '^(?<base>.+)_[0-9a-f]{6}$' })`,
+  );
+  const inferDry = await evaluate(
+    cdp,
+    `window.renamer.previewInference({ rule: { kind: 'pattern', pattern: '^(?<base>.+)_[0-9a-f]{6}$' } })`,
+  );
+  check('the preview totals the scanned rows', inferDry.total, inferDryScan.items.length);
+  check(
+    'the preview matches the scan row for row',
+    inferDry.matched,
+    inferDryScan.items.filter((item) => item.matched && item.newName !== item.oldName).length,
+  );
+  check(
+    'unchanged rows agree too',
+    inferDry.unchanged,
+    inferDryScan.items.filter((item) => item.matched && item.newName === item.oldName).length,
+  );
+  check('samples are capped at eight', inferDry.samples.length <= 8, true);
 
   const rulesScan = await evaluate(
     cdp,

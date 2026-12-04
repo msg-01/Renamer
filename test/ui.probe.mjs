@@ -2101,6 +2101,136 @@ async function main() {
     true,
   );
 
+  console.log('\n=== intelligence: confidence, preview, more examples, conflict, relaxation ===');
+
+  // 37: three examples that agree are high confidence.
+  check(
+    'the inference carries a confidence score',
+    await evaluate(
+      cdp,
+      `document.querySelector('[data-testid="infer-confidence"]')?.textContent?.includes('high') ?? false`,
+    ),
+    true,
+  );
+
+  // 38: the candidate rule was dry-run over the scanned names before the rescan.
+  check(
+    'the inference preview reports against the scanned names',
+    await evaluate(
+      cdp,
+      `(document.querySelector('[data-testid="infer-preview"]')?.textContent ?? '').includes('Against the scanned names')`,
+    ),
+    true,
+  );
+
+  // 31: more than three examples; the cap is ten, not three.
+  for (let i = 0; i < 7; i++) {
+    await evaluate(
+      cdp,
+      `[...document.querySelectorAll('.rail .add')].find((b) => b.textContent.includes('Add example'))?.click()`,
+    );
+    await sleep(120);
+  }
+  check(
+    'ten example rows can exist',
+    await evaluate(cdp, `document.querySelectorAll('.example').length`),
+    10,
+  );
+  check(
+    'the add button stops at ten',
+    await evaluate(
+      cdp,
+      `[...document.querySelectorAll('.rail .add')].some((b) => b.textContent.includes('Add example'))`,
+    ),
+    false,
+  );
+
+  // 33: a disagreeing example is named, and relaxation is offered.
+  const conflictExamples = [
+    ['Ep1', 'Ep 01'],
+    ['Ep2', 'Ep 02'],
+    ['Ep3', 'Episode 3'],
+  ];
+  for (let i = 0; i < conflictExamples.length; i++) {
+    await evaluate(cdp, fillExample(i, ...conflictExamples[i]));
+    await sleep(120);
+  }
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.rail button')].find((b) => b.textContent.trim() === 'Work out steps')?.click()`,
+  );
+  check(
+    'the disagreeing example is shown',
+    await waitFor(
+      cdp,
+      `(document.querySelector('[data-testid="infer-conflict"]')?.textContent ?? '').includes('Example 3')`,
+      200,
+    ),
+    true,
+  );
+  check(
+    'the conflict quotes the example itself',
+    await evaluate(
+      cdp,
+      `(document.querySelector('[data-testid="infer-conflict"]')?.textContent ?? '').includes('Episode 3')`,
+    ),
+    true,
+  );
+  check(
+    'a relaxed retry is offered',
+    await evaluate(
+      cdp,
+      `[...document.querySelectorAll('.rail button')].some((b) => b.textContent.trim() === 'Try again with looser rules')`,
+    ),
+    true,
+  );
+
+  // 32 + 34: a numbering sequence only relaxed inference can express.
+  const sequenceExamples = [
+    ['Ep1 X', 'Episode 1 Y'],
+    ['Ep2 X', 'Episode 2 Y'],
+    ['Ep3 X', 'Episode 3 Y'],
+  ];
+  for (let i = 0; i < sequenceExamples.length; i++) {
+    await evaluate(cdp, fillExample(i, ...sequenceExamples[i]));
+    await sleep(120);
+  }
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.rail button')].find((b) => b.textContent.trim() === 'Work out steps')?.click()`,
+  );
+  await waitFor(
+    cdp,
+    `[...document.querySelectorAll('.rail .depth-note.warn')].some((p) => p.textContent.includes('do not share one sequence'))`,
+    200,
+  );
+  await evaluate(
+    cdp,
+    `[...document.querySelectorAll('.rail button')].find((b) => b.textContent.trim() === 'Try again with looser rules')?.click()`,
+  );
+  check(
+    'relaxed inference finds the sequence',
+    await waitFor(
+      cdp,
+      `[...document.querySelectorAll('.pattern-note')].some((p) => p.textContent.includes('relaxed'))`,
+      240,
+    ),
+    true,
+  );
+  check(
+    'the relaxed rule is visible as steps',
+    await evaluate(cdp, `document.querySelectorAll('.step-edit').length >= 1`),
+    true,
+  );
+  check(
+    'relaxed confidence is downgraded to medium',
+    await evaluate(
+      cdp,
+      `document.querySelector('[data-testid="infer-confidence"]')?.textContent?.includes('medium') ?? false`,
+    ),
+    true,
+  );
+
   console.log('\n=== presets save, apply, and survive a reload ===');
 
   const setPresetName = (value) => `(() => {

@@ -35,6 +35,7 @@ import {
   splitExtension,
 } from '../../../shared/replace';
 import {
+  MAX_EXAMPLES,
   slotTypeFor,
   type RuleSlot,
   type RuleState,
@@ -153,7 +154,7 @@ export function Rail({
   onActiveType: (next: RuleType) => void;
   /** Copy the shown slot's steps into the other type's rule. */
   onCopySteps: (target: RuleType) => void;
-  onInfer: () => void;
+  onInfer: (relaxed?: boolean) => void;
   ruleGaps: RuleType[];
   presets: Preset[];
   onSavePreset: (name: string) => void;
@@ -401,7 +402,7 @@ export function Rail({
               </div>
             ))}
 
-            {slot.examples.length < 3 && (
+            {slot.examples.length < MAX_EXAMPLES && (
               <button
                 type="button"
                 className="add"
@@ -417,7 +418,7 @@ export function Rail({
               className="quiet"
               style={{ width: '100%', marginTop: 10, padding: '6px 9px' }}
               disabled={!canInfer || busy}
-              onClick={onInfer}
+              onClick={() => onInfer()}
             >
               {slot.mode === 'replace'
                 ? 'Work out steps'
@@ -455,6 +456,32 @@ export function Rail({
         {slot.inferProblem && (
           <>
             <p className="depth-note warn">{slot.inferProblem.message}</p>
+            {slot.inferProblem.conflict && (
+              <div className="depth-note warn" data-testid="infer-conflict">
+                <p style={{ margin: 0 }}>{slot.inferProblem.conflict.why}</p>
+                <p style={{ margin: '4px 0 0' }}>
+                  <code>{slot.inferProblem.conflict.current}</code>
+                  {' → '}
+                  <code>{slot.inferProblem.conflict.desired}</code>
+                </p>
+                <p style={{ margin: '4px 0 0' }}>
+                  disagrees with{' '}
+                  <code>{slot.inferProblem.conflict.otherCurrent}</code>
+                  {' → '}
+                  <code>{slot.inferProblem.conflict.otherDesired}</code>
+                </p>
+              </div>
+            )}
+            {slot.inferProblem.kind === 'cannot-express' && (
+              <button
+                type="button"
+                className="add"
+                disabled={busy}
+                onClick={() => onInfer(true)}
+              >
+                Try again with looser rules
+              </button>
+            )}
             {slot.inferProblem.kind === 'cannot-express' && slot.mode !== 'replace' && (
               <button
                 type="button"
@@ -1061,6 +1088,37 @@ export function Rail({
           )}
 
           {slot.note && <p className="pattern-note">{slot.note}</p>}
+
+          {slot.inferConfidence && (
+            <p className="pattern-note" data-testid="infer-confidence">
+              Confidence: {slot.inferConfidence.level} — {slot.inferConfidence.examples}{' '}
+              {slot.inferConfidence.examples === 1 ? 'example' : 'examples'} support this rule.
+            </p>
+          )}
+
+          {slot.inferPreview && !slot.inferPreview.error && slot.inferPreview.total > 0 && (
+            <div className="pattern-note" data-testid="infer-preview">
+              <p style={{ margin: 0 }}>
+                Against the scanned names: {slot.inferPreview.matched} of {slot.inferPreview.total}{' '}
+                would change
+                {slot.inferPreview.unchanged > 0 &&
+                  `, ${slot.inferPreview.unchanged} already correct`}
+                {slot.inferPreview.total - slot.inferPreview.matched - slot.inferPreview.unchanged >
+                  0 &&
+                  `, ${slot.inferPreview.total - slot.inferPreview.matched - slot.inferPreview.unchanged} not matched`}
+                .
+              </p>
+              {slot.inferPreview.samples.length > 0 && (
+                <ul style={{ margin: '6px 0 0', paddingLeft: 18, fontFamily: 'var(--mono)' }}>
+                  {slot.inferPreview.samples.map((sample, i) => (
+                    <li key={i}>
+                      {sample.oldName} → {sample.newName}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
         </div>
       </RailSection>
 

@@ -16,6 +16,7 @@ import { checkBatch } from '../shared/names';
 import { Verifier, type ItemSnapshot } from './verifier';
 import type {
   ApplyRequest,
+  InferPreviewRequest,
   InferRequest,
   ItemScope,
   RenameItem,
@@ -424,7 +425,12 @@ function registerIpc(settingsStore: SettingsStore): void {
     Renamer.inferRule(
       request?.examples ?? [],
       request?.mode === 'replace' ? 'replace' : 'pattern',
+      request?.relaxed === true,
     ),
+  );
+
+  ipcMain.handle('rule:previewInference', (_event, request: InferPreviewRequest) =>
+    Renamer.previewInference(request?.rule),
   );
 
   ipcMain.handle('fs:apply', async (event, request: ApplyRequest): Promise<RenameResult> => {

@@ -1,4 +1,7 @@
 import type {
+  InferConfidence,
+  InferConflict,
+  InferPreviewResult,
   ItemScope,
   ReplaceStep,
   RuleSpec,
@@ -19,6 +22,8 @@ export type RuleEditorMode = 'smart' | 'regex' | 'replace';
 export interface InferProblem {
   kind: 'need-more' | 'cannot-express';
   message: string;
+  /** The disagreeing example pair, when the engine could pin one down. */
+  conflict?: InferConflict;
 }
 
 /**
@@ -36,7 +41,14 @@ export interface RuleSlot {
   inferProblem: InferProblem | null;
   /** A short note about what inference did, if anything. */
   note: string | null;
+  /** Evidence strength behind the last inferred rule; cleared on edits. */
+  inferConfidence: InferConfidence | null;
+  /** Last dry-run of an inferred rule over the scanned names; cleared on edits. */
+  inferPreview: InferPreviewResult | null;
 }
+
+/** Hard cap on example rows (feature 31: 5–10 examples are welcome). */
+export const MAX_EXAMPLES = 10;
 
 export interface RuleState {
   files: RuleSlot;
@@ -57,6 +69,8 @@ export function emptySlot(): RuleSlot {
     stepsSource: 'typed',
     inferProblem: null,
     note: null,
+    inferConfidence: null,
+    inferPreview: null,
   };
 }
 
@@ -179,6 +193,8 @@ export function fromSavedRule(saved: SavedRule): RuleState {
     stepsSource: source.stepsSource,
     inferProblem: null,
     note: null,
+    inferConfidence: null,
+    inferPreview: null,
   });
 
   return {
