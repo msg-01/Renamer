@@ -4,6 +4,21 @@ All notable changes to Renamer are documented here. Each entry shows what
 changed since the previous release. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.7.0] — 2026-12-07
+
+### What's new since v0.6.0
+
+#### Workflow
+
+- **Drag and drop** — drop a folder onto the window to scan it. Drop several and they join the queue. Files are refused with a clear message, and the overlay only appears while a real file drag is in progress.
+- **Folder queue** — "Add to queue" scans several folders into one merged preview. Each root keeps its own tree; nested picks are collapsed so no file can be renamed twice, and the queue bar removes a root without leaving the rest behind.
+- **Apply a group** — a Groups panel applies a subset per folder or per status ("Ready to rename", "Blocked", "Need you"), over exactly the rows on screen. A group only offers the rows that are actually ready.
+- **Run again** — every run now records the rule, scope and depth it was made under beside its journal. History offers "Run again" to reopen that folder with the same rule and scan it afresh.
+- **Preset suggestions** — after a scan, presets whose rule matches the names on screen are offered under "Fits this folder", with the exact match count. Suggestions are computed by the same engine as the scan, so a preset can never claim a match the rule would not make.
+- **Command palette** — Ctrl+K opens a fuzzy command search: choose folders, rescan, select, simulate, apply, switch views and themes, or apply a preset, all from the keyboard.
+
+[Full Changelog: v0.6.0...v0.7.0](https://github.com/msg-01/Renamer/compare/v0.6.0...v0.7.0)
+
 ## [0.6.0] — 2026-12-04
 
 ### What's new since v0.5.0
