@@ -72,6 +72,7 @@ export function HistoryPanel({
   busy,
   onRefresh,
   onRevert,
+  onReapply,
   previewRevert,
 }: {
   runs: RunInfo[];
@@ -79,6 +80,8 @@ export function HistoryPanel({
   busy: boolean;
   onRefresh: () => void;
   onRevert: (run: RunInfo, only: string[]) => void;
+  /** Feature 62: rebuild the run's request and scan its folder again. */
+  onReapply: (run: RunInfo) => void;
   previewRevert: (logPath: string) => Promise<RevertPlan>;
 }) {
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -169,6 +172,18 @@ export function HistoryPanel({
                     </span>
                     <code title={run.logPath}>{run.logPath}</code>
                   </div>
+
+                  {run.recipe && (
+                    <button
+                      type="button"
+                      className="quiet"
+                      disabled={busy}
+                      title={`Scan ${run.rootPath} again with this run's rule`}
+                      onClick={() => onReapply(run)}
+                    >
+                      Run again
+                    </button>
+                  )}
 
                   <button
                     type="button"

@@ -24,6 +24,16 @@ import {
   targetPath,
 } from '../src/shared/names.ts';
 import { etaLabel } from '../src/renderer/src/lib/format.ts';
+import { fuzzyScore, rankCommands, type Command } from '../src/renderer/src/lib/commands.ts';
+import {
+  buildGroups,
+  buildTree,
+  oldPathOf,
+  newPathOf,
+  parentLabelFor,
+  rootOf,
+  type Plan,
+} from '../src/renderer/src/lib/preview.ts';
 import {
   activeSteps,
   applyReplaceSteps,
@@ -2433,6 +2443,85 @@ async function main() {
     check('the target confidence is retired', copied.folders.inferConfidence, null);
     check('the target preview is retired', copied.folders.inferPreview, null);
     check('the source evidence is untouched', copied.files.inferConfidence, evidence);
+  }
+
+  console.log('\n=== 36. the command palette ranks real commands ===');
+  {
+    // A subsequence is the minimum bar: "rs" must find "Rescan".
+    check('a subsequence matches', fuzzyScore('rs', 'Rescan') !== null, true);
+    check('a non-subsequence does not', fuzzyScore('zz', 'Rescan'), null);
+    check('an empty query matches everything', fuzzyScore('', 'Rescan'), 0);
+    check(
+      'a prefix beats a scatter',
+      (fuzzyScore('rescan', 'Rescan') ?? 0) > (fuzzyScore('rescan', 'Reapply preset: scan') ?? 0),
+      true,
+    );
+
+    const ran: string[] = [];
+    const commands: Command[] = [
+      { id: 'rescan', label: 'Rescan', run: () => ran.push('rescan') },
+      { id: 'apply', label: 'Rename selected', run: () => ran.push('apply') },
+      { id: 'theme', label: 'Theme: Paper', keywords: 'dark light', run: () => ran.push('theme') },
+      { id: 'off', label: 'Clear selection', disabled: true, run: () => ran.push('off') },
+    ];
+    const ranked = rankCommands(commands, 'resca');
+    check('the palette lists only matches', ranked.map((c) => c.id), ['rescan']);
+    check('a looser query still ranks the tighter label first', rankCommands(commands, 'res')[0]?.id, 'rescan');
+    check('keywords find a command', rankCommands(commands, 'dark').map((c) => c.id), ['theme']);
+    check('an empty query lists all, label order', rankCommands(commands, '').length, 4);
+  }
+
+  console.log('\n=== 37. a preset suggestion is evidence, not a guess ===');
+  {
+    const items = [
+      { oldPath: 'C:\\lib\\a_000001.mkv', newPath: '', oldName: 'a_000001.mkv', newName: '', type: 'file', depth: 1, status: 'PENDING', matched: true },
+      { oldPath: 'C:\\lib\\b_000002.mkv', newPath: '', oldName: 'b_000002.mkv', newName: '', type: 'file', depth: 1, status: 'PENDING', matched: true },
+      { oldPath: 'C:\\lib\\notes.txt', newPath: '', oldName: 'notes.txt', newName: '', type: 'file', depth: 1, status: 'PENDING', matched: false },
+    ] as never[];
+    const preset = (id: string, pattern: string) => ({
+      id,
+      name: id,
+      rule: {
+        files: { mode: 'pattern', pattern },
+        folders: { mode: 'pattern', pattern: '' },
+      },
+    });
+    const suggestions = Renamer.suggestPresets(
+      [preset('fits', '^(?<base>.+)_[0-9]{6}$'), preset('noise', '^zzz$'), preset('broken', '^(')] as never[],
+      items,
+    );
+    check('a fitting preset is suggested', suggestions.map((s) => s.presetId), ['fits', 'noise']);
+    check('its evidence counts matches', suggestions[0]?.matched, 2);
+    check('against every name the rule saw', suggestions[0]?.total, 3);
+    check('an unusable preset is skipped', suggestions.some((s) => s.presetId === 'broken'), false);
+  }
+
+  console.log('\n=== 38. a multi-root preview keeps every root honest ===');
+  {
+    const roots = ['C:\\One', 'C:\\Two'];
+    const make = (oldPath: string, newName: string) =>
+      ({ oldPath, newPath: '', oldName: oldPath.split('\\').pop(), newName, type: 'file', depth: 1, status: 'PENDING', matched: true }) as never;
+    const a = make('C:\\One\\x_1.txt', 'x.txt');
+    const b = make('C:\\Two\\x_1.txt', 'y.txt');
+    const items = [a, b];
+
+    check('each item resolves to its own root', [rootOf(a, roots), rootOf(b, roots)], roots);
+
+    const tree = buildTree(roots, items);
+    check('the forest has one entry per root', tree.length, 2);
+    check('the entries carry the roots', tree.map((node) => node.root), roots);
+
+    const rowA = { node: tree[0].children[0], chain: [tree[0], tree[0].children[0]], ancestors: [] } as never;
+    check('the old path is the node key', oldPathOf(rowA, roots[0]), 'C:\\One\\x_1.txt');
+    check('the new path uses the right root', newPathOf(rowA, roots[0]), 'C:\\One\\x.txt');
+
+    check('parent labels name the root at the top', parentLabelFor(a, roots), 'One');
+    check('nested parents stay relative', parentLabelFor(make('C:\\One\\sub\\x_1.txt', 'x.txt'), roots), 'sub');
+
+    const plan = { blocked: new Set<string>(), conflicts: new Map(), collisions: new Set() } as unknown as Plan;
+    const groups = buildGroups(items, roots, plan);
+    check('status and folder groups exist', groups.map((g) => g.id), ['status-ready', 'folder:One', 'folder:Two']);
+    check('a group carries only ready targets', groups[0].targets.length, 2);
   }
 
   console.log(`\n${failures === 0 ? 'ALL TESTS PASSED' : `${failures} TEST(S) FAILED`}`);

@@ -8,6 +8,7 @@ import type {
   RenameResult,
   RuleType,
   RunInfo,
+  RunRecipeInput,
   ScanResult,
   VerificationLevel,
 } from '../../shared/types';
@@ -20,13 +21,17 @@ import {
   type Preset,
 } from '../../shared/settings';
 import { Bucket } from './components/Bucket';
+import { CommandPalette } from './components/CommandPalette';
+import { GroupPanel } from './components/GroupPanel';
 import { HistoryPanel } from './components/HistoryPanel';
 import { FolderChipIcon, FolderIcon, MarkIcon, SearchIcon } from './components/Icons';
+import type { Command } from './lib/commands';
 import { PreviewViews, VIEW_NOTES, type ViewMode } from './components/PreviewViews';
 import { Rail } from './components/Rail';
 import {
   branchTargets,
   boxState,
+  buildGroups,
   buildTree,
   computeStats,
   depthFromExample,
@@ -36,6 +41,7 @@ import {
   matchesFilter,
   pruneTree,
   matchesStatusChips,
+  rootOf,
   type Plan,
   type StatusChip,
   type TreeNode,
@@ -69,6 +75,15 @@ export default function App() {
   const [theme, setTheme] = useState<Theme>(readTheme);
   const [version, setVersion] = useState('');
   const [rootPath, setRootPath] = useState('');
+  /**
+   * Feature 61: the multi-root queue. One root behaves exactly like before;
+   * several roots scan one after another and merge into a single preview.
+   * `rootPath` stays the primary (first) root for the header and session.
+   */
+  const [roots, setRoots] = useState<string[]>([]);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [groupsOpen, setGroupsOpen] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
   const [scope, setScope] = useState<ItemScope>('folders');
   const [rules, setRules] = useState<RuleState>(initialRuleState);
   const [outlierMode, setOutlierMode] = useState<'bucket' | 'inline'>('bucket');
@@ -111,6 +126,13 @@ export default function App() {
   const settingsTicket = useRef(0);
   /** The depth currently on screen; a scan resolves against the latest value. */
   const depthRef = useRef(depth);
+  /** The queue as last set, readable synchronously from async flows. */
+  const rootsRef = useRef<string[]>([]);
+  const applyRoots = useCallback((next: string[]) => {
+    rootsRef.current = next;
+    setRoots(next);
+    setRootPath(next[0] ?? '');
+  }, []);
   const applyDepth = useCallback((next: Depth) => {
     depthRef.current = next;
     setDepth(next);
@@ -179,7 +201,7 @@ export default function App() {
    */
   const runScan = useCallback(
     async (
-      target: string,
+      targets: string[],
       activeRules: RuleState,
       activeScope: ItemScope,
       depthState: Depth,
@@ -195,12 +217,46 @@ export default function App() {
       const scanId = ++scanIdRef.current;
       if (scanId > 1) window.renamer.cancelScan(scanId - 1);
       try {
-        const result = await window.renamer.scan({
-          rootPath: target,
-          ...scanRule(activeRules, activeScope),
-          scope: activeScope,
-          scanId,
-        });
+        // Feature 61: one scan per root, in queue order, merged into a single
+        // preview. A root that fails is reported and skipped; the queue is
+        // only a total failure when every root fails.
+        const results: ScanResult[] = [];
+        for (const target of targets) {
+          const result = await window.renamer.scan({
+            rootPath: target,
+            ...scanRule(activeRules, activeScope),
+            scope: activeScope,
+            scanId,
+          });
+          if (result.cancelled) {
+            setBusy(null);
+            setNotice({ kind: 'warn', text: 'Scan stopped. The preview was left untouched.' });
+            return null;
+          }
+          if (ticket !== scanTicket.current) return result;
+          results.push(result);
+        }
+
+        const good = results.filter((result) => !result.error);
+        const failed = results.filter((result) => result.error);
+        const merged: ScanResult = {
+          rootPath: targets[0] ?? '',
+          roots: good.map((result) => result.rootPath),
+          items: good.flatMap((result) => result.items),
+          collisions: good.flatMap((result) => result.collisions),
+          existing: good.flatMap((result) => result.existing),
+          ruleGaps: [...new Set(good.flatMap((result) => result.ruleGaps ?? []))],
+          presetSuggestions: good[0]?.presetSuggestions ?? [],
+          error:
+            good.length === 0
+              ? failed[0]?.error
+              : failed.length > 0
+                ? `Skipped ${failed.length} of ${results.length} folder(s): ${failed
+                    .map((result) => result.error)
+                    .join(' · ')}`
+                : undefined,
+        };
+        const result = merged;
 
         // A newer scan started while this one was in flight. Its result is the
         // one the user asked for last; this one must not paint over it.
@@ -273,16 +329,22 @@ export default function App() {
           ),
         );
         setExpanded(
-          new Set(expandableKeys(buildTree(result.rootPath, result.items), 2)),
+          new Set(
+            expandableKeys(buildTree(result.roots ?? [result.rootPath], result.items), 2),
+          ),
         );
 
         if (result.error) {
           setNotice({ kind: 'error', text: result.error });
         } else {
-          // Only a folder the app actually opened becomes the session and the
-          // newest recent entry.
+          // Every folder the app actually opened becomes a recent entry; the
+          // session keeps the primary root, which is what a restore reopens.
+          let settings = settingsRef.current;
+          for (const root of result.roots ?? [result.rootPath]) {
+            settings = withRecentFolder(settings, root);
+          }
           commitSettings({
-            ...withRecentFolder(settingsRef.current, result.rootPath),
+            ...settings,
             lastSession: {
               rootPath: result.rootPath,
               scope: activeScope,
@@ -313,39 +375,96 @@ export default function App() {
     [applyDepth, commitSettings],
   );
 
-  const openFolder = useCallback(
-    async (picked: string) => {
+  /**
+   * Deduplicates a candidate queue and drops any folder already covered by an
+   * earlier one, so nested picks cannot rename the same file twice.
+   */
+  const normalizeQueue = (candidates: string[]): string[] => {
+    const out: string[] = [];
+    for (const candidate of candidates) {
+      const trimmed = candidate.trim();
+      if (!trimmed) continue;
+      const lower = `${trimmed.replace(/[\\/]+$/, '').toLowerCase()}\\`;
+      if (out.some((root) => lower.startsWith(`${root.replace(/[\\/]+$/, '').toLowerCase()}\\`)))
+        continue;
+      // A new root that CONTAINS an earlier one replaces it.
+      const covering = out.filter((root) =>
+        `${root.replace(/[\\/]+$/, '').toLowerCase()}\\`.startsWith(lower),
+      );
+      for (const root of covering) out.splice(out.indexOf(root), 1);
+      out.push(trimmed.replace(/[\\/]+$/, ''));
+    }
+    return out;
+  };
+
+  const openFolders = useCallback(
+    async (picked: string[]) => {
+      const queue = normalizeQueue(picked);
+      if (queue.length === 0) return;
+
       // A new folder means a new shape; drop the old numbers and learn again.
       const fresh: Depth = { mode: depth.mode, level: 1, source: 'auto' };
 
-      setRootPath(picked);
+      applyRoots(queue);
       setScan(null);
       setSelected(new Set());
       setExpanded(new Set());
       setStatusFilter(new Set());
       applyDepth(fresh);
-      const result = await runScan(picked, rulesRef.current, scope, fresh);
+      const result = await runScan(queue, rulesRef.current, scope, fresh);
 
       // A folder that no longer exists should stop being offered as recent.
       if (result?.error?.startsWith('Not a folder')) {
-        setRootPath('');
+        applyRoots([]);
         setScan(null);
         commitSettings({
           ...settingsRef.current,
           recentFolders: settingsRef.current.recentFolders.filter(
-            (folder) => folder.toLowerCase() !== picked.toLowerCase(),
+            (folder) => folder.toLowerCase() !== picked[0].toLowerCase(),
           ),
         });
       }
     },
-    [depth.mode, scope, runScan, commitSettings],
+    [depth.mode, scope, runScan, commitSettings, applyRoots],
+  );
+
+  const openFolder = useCallback(
+    async (picked: string) => {
+      await openFolders([picked]);
+    },
+    [openFolders],
   );
 
   const pickFolder = async () => {
     const picked = await window.renamer.pickFolder();
     if (!picked) return;
-    await openFolder(picked);
+    await openFolders([picked]);
   };
+
+  /** Feature 61: adds a folder to the queue instead of replacing it. */
+  const addFolderToQueue = async () => {
+    const picked = await window.renamer.pickFolder();
+    if (!picked) return;
+    await openFolders([...rootsRef.current, picked]);
+  };
+
+  /** Removes one root and rescans whatever is left. */
+  const removeRoot = useCallback(
+    (target: string) => {
+      const next = rootsRef.current.filter(
+        (root) => root.toLowerCase() !== target.toLowerCase(),
+      );
+      if (next.length === 0) {
+        applyRoots([]);
+        setScan(null);
+        setSelected(new Set());
+        setExpanded(new Set());
+        return;
+      }
+      void openFolders(next);
+    },
+    [openFolders, applyRoots],
+  );
 
   // Dev-only hook for the UI probe: opens a folder without the native picker.
   // Vite replaces import.meta.env.DEV with false in a production build, so the
@@ -360,6 +479,82 @@ export default function App() {
       delete testWindow.__renamerOpenFolder;
     };
   }, [openFolder]);
+
+  /**
+   * Feature 66: drop a folder (or several — they join the queue) on the
+   * window to scan it. The path comes from the preload's `webUtils` bridge;
+   * main confirms each drop is really a directory before it is queued.
+   */
+  const dropDepth = useRef(0);
+  useEffect(() => {
+    const hasFiles = (event: DragEvent): boolean =>
+      Array.from(event.dataTransfer?.types ?? []).includes('Files');
+
+    const onDragEnter = (event: DragEvent) => {
+      if (!hasFiles(event)) return;
+      event.preventDefault();
+      dropDepth.current += 1;
+      setDragOver(true);
+    };
+    const onDragOver = (event: DragEvent) => {
+      if (!hasFiles(event)) return;
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+    };
+    const onDragLeave = (event: DragEvent) => {
+      if (!hasFiles(event)) return;
+      dropDepth.current = Math.max(0, dropDepth.current - 1);
+      if (dropDepth.current === 0) setDragOver(false);
+    };
+    const onDrop = (event: DragEvent) => {
+      if (!hasFiles(event)) return;
+      event.preventDefault();
+      dropDepth.current = 0;
+      setDragOver(false);
+      if (busy) return;
+
+      const files = Array.from(event.dataTransfer?.files ?? []);
+      if (files.length === 0) return;
+      void (async () => {
+        const paths = files.map((file) => window.renamer.pathForFile(file)).filter(Boolean);
+        const folders: string[] = [];
+        for (const path of paths) {
+          if (await window.renamer.isFolder(path)) folders.push(path);
+        }
+        if (folders.length === 0) {
+          setNotice({ kind: 'warn', text: 'Drop a folder — files cannot be scanned.' });
+          return;
+        }
+        await openFolders(folders);
+      })();
+    };
+
+    window.addEventListener('dragenter', onDragEnter);
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('dragleave', onDragLeave);
+    window.addEventListener('drop', onDrop);
+    return () => {
+      window.removeEventListener('dragenter', onDragEnter);
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('dragleave', onDragLeave);
+      window.removeEventListener('drop', onDrop);
+    };
+  }, [busy, openFolders]);
+
+  /**
+   * Feature 69: Ctrl+K opens the command palette. Registered on the window so
+   * it works no matter which pane has focus.
+   */
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   /**
    * Session restore: reopen the last folder with the rules and depth that were
@@ -400,17 +595,17 @@ export default function App() {
         source: session.depthSource,
       };
       applyDepth(restoredDepth);
-      setRootPath(session.rootPath);
+      applyRoots([session.rootPath]);
 
       const result = await runScan(
-        session.rootPath,
+        [session.rootPath],
         restoredRules,
         session.scope,
         restoredDepth,
       );
       if (!result?.error) return;
 
-      setRootPath('');
+      applyRoots([]);
       setScan(null);
       setNotice({
         kind: 'warn',
@@ -472,7 +667,7 @@ export default function App() {
       setNotice(null);
 
       if (rootPath) {
-        void runScan(rootPath, nextRules, preset.scope, depthRef.current);
+        void runScan(rootsRef.current, nextRules, preset.scope, depthRef.current);
       }
     },
     [rootPath, runScan],
@@ -490,7 +685,7 @@ export default function App() {
 
   const rescan = () => {
     if (!rootPath) return;
-    void runScan(rootPath, rulesRef.current, scope, depth);
+    void runScan(rootsRef.current, rulesRef.current, scope, depth);
   };
 
   /** Aborts the scan in flight; the last completed preview stays on screen. */
@@ -513,7 +708,7 @@ export default function App() {
   const commitProtected = (next: string[]) => {
     setProtectedNames(next);
     commitSettings({ ...settingsRef.current, protectedNames: next });
-    if (rootPath) void runScan(rootPath, rulesRef.current, scope, depth, true);
+    if (rootsRef.current.length > 0) void runScan(rootsRef.current, rulesRef.current, scope, depth, true);
   };
 
   const addProtected = () => {
@@ -535,7 +730,7 @@ export default function App() {
   // was built under the old one. Depth is not: it is applied to the result.
   const changeScope = (next: ItemScope) => {
     setScope(next);
-    if (rootPath) void runScan(rootPath, rulesRef.current, next, depth);
+    if (rootsRef.current.length > 0) void runScan(rootsRef.current, rulesRef.current, next, depth);
   };
 
   /**
@@ -586,7 +781,7 @@ export default function App() {
     applyRules(merged);
 
     // The hidden type's rule just changed; a stale preview would be a lie.
-    if (rootPath) void runScan(rootPath, merged, scope, depth);
+    if (rootsRef.current.length > 0) void runScan(rootsRef.current, merged, scope, depth);
   };
 
   const changeActiveType = (type: RuleType) => {
@@ -603,7 +798,7 @@ export default function App() {
   const copyStepsTo = (target: RuleType) => {
     const next = copyStepsToSlot(rulesRef.current, target);
     applyRules(next);
-    if (rootPath) void runScan(rootPath, next, scope, depth);
+    if (rootsRef.current.length > 0) void runScan(rootsRef.current, next, scope, depth);
   };
 
   const inferRule = async (override?: 'pattern' | 'replace', relaxed = false) => {
@@ -673,7 +868,7 @@ export default function App() {
       if (fromExample !== null) applyDepth(nextDepth);
 
       // A new rule with an old preview would be a lie; rescan it.
-      if (rootPath) await runScan(rootPath, rulesRef.current, scope, nextDepth);
+      if (rootsRef.current.length > 0) await runScan(rootsRef.current, rulesRef.current, scope, nextDepth);
     } finally {
       setBusy(null);
     }
@@ -724,7 +919,8 @@ export default function App() {
 
     if (!meaningful || !scan) return;
 
-    const root = scan.rootPath;
+    // The item's own root: in a merged preview the first root would be wrong.
+    const root = rootOf(item, scan.roots ?? [scan.rootPath]);
     void window.renamer
       .checkTargets({
         rootPath: root,
@@ -868,6 +1064,17 @@ export default function App() {
     [windowTargets, selected],
   );
 
+  /** Feature 70: folder and status groups over the rows on screen. */
+  const groups = useMemo(
+    () =>
+      buildGroups(
+        visible,
+        scan?.roots ?? (scan ? [scan.rootPath] : []),
+        plan,
+      ),
+    [visible, scan, plan],
+  );
+
   const tree = useMemo(
     () =>
       scan
@@ -921,19 +1128,64 @@ export default function App() {
     });
   };
 
-  const apply = async () => {
-    if (!scan || activeSelection.length === 0) return;
+  /** The scan recipe every run records, so History can rebuild it. */
+  const currentRecipe = (): RunRecipeInput => ({
+    scope,
+    depthLevel: depth.level,
+    depthMode: depth.mode,
+    rule: toSavedRule(rulesRef.current),
+  });
+
+  const apply = async (explicit?: RenameItem[]) => {
+    const items = explicit ?? activeSelection;
+    if (!scan || items.length === 0) return;
 
     setBusy('apply');
     setNotice(null);
-    setProgress({ done: 0, total: activeSelection.length, current: '' });
+    setProgress({ done: 0, total: items.length, current: '' });
     progressStart.current = performance.now();
     try {
-      const result: RenameResult = await window.renamer.apply({
-        rootPath: scan.rootPath,
-        items: activeSelection,
-        verificationLevel: level,
-      });
+      // Feature 61: apply is per root — main refuses paths outside the
+      // request's root, so a merged selection is split and run in queue order.
+      const byRoot = new Map<string, RenameItem[]>();
+      for (const item of items) {
+        const root = rootOf(item, scan.roots ?? [scan.rootPath]);
+        const list = byRoot.get(root);
+        if (list) list.push(item);
+        else byRoot.set(root, [item]);
+      }
+
+      const totals = { renamedCount: 0, failedCount: 0, skippedCount: 0 };
+      const problems: string[] = [];
+      let verified = 0;
+      let firstError = '';
+
+      for (const [root, batch] of byRoot) {
+        const result: RenameResult = await window.renamer.apply({
+          rootPath: root,
+          items: batch,
+          verificationLevel: level,
+          recipe: currentRecipe(),
+        });
+        if (result.error && !firstError) firstError = result.error;
+        totals.renamedCount += result.renamedCount;
+        totals.failedCount += result.failedCount;
+        totals.skippedCount += result.skippedCount;
+        if (result.verification) {
+          verified += result.verification.checked;
+          problems.push(...result.verification.problems);
+        }
+      }
+
+      const result: RenameResult = {
+        success: !firstError && problems.length === 0 && totals.failedCount === 0,
+        ...totals,
+        verification:
+          verified > 0 || problems.length > 0
+            ? { level, checked: verified, problems, ok: problems.length === 0 }
+            : undefined,
+        error: firstError || undefined,
+      };
 
       if (result.error) {
         setNotice({ kind: 'error', text: result.error });
@@ -956,7 +1208,7 @@ export default function App() {
         });
       }
 
-      await runScan(scan.rootPath, rulesRef.current, scope, depth, true);
+      await runScan(rootsRef.current, rulesRef.current, scope, depth, true);
     } catch (cause) {
       setNotice({
         kind: 'error',
@@ -968,18 +1220,24 @@ export default function App() {
     }
   };
 
-  const loadRuns = useCallback(async (target: string) => {
+  const loadRuns = useCallback(async (targets: string[]) => {
     setRunsLoading(true);
     try {
-      setRuns(await window.renamer.listRuns(target));
+      // Feature 61: history spans the whole queue, newest first.
+      const lists = await Promise.all(targets.map((t) => window.renamer.listRuns(t)));
+      setRuns(
+        lists
+          .flat()
+          .sort((a, b) => b.timestamp.localeCompare(a.timestamp)),
+      );
     } finally {
       setRunsLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    if (tab === 'history' && rootPath) void loadRuns(rootPath);
-  }, [tab, rootPath, loadRuns]);
+    if (tab === 'history' && roots.length > 0) void loadRuns(roots);
+  }, [tab, roots, loadRuns]);
 
   const simulate = async () => {
     if (!scan || activeSelection.length === 0) return;
@@ -989,12 +1247,35 @@ export default function App() {
     setProgress({ done: 0, total: activeSelection.length, current: '' });
     progressStart.current = performance.now();
     try {
-      const result: RenameResult = await window.renamer.apply({
-        rootPath: scan.rootPath,
-        items: activeSelection,
-        verificationLevel: level,
-        dryRun: true,
-      });
+      // Same per-root split as a real apply: the checks must be identical.
+      const byRoot = new Map<string, RenameItem[]>();
+      for (const item of activeSelection) {
+        const root = rootOf(item, scan.roots ?? [scan.rootPath]);
+        const list = byRoot.get(root);
+        if (list) list.push(item);
+        else byRoot.set(root, [item]);
+      }
+
+      const totals = { renamedCount: 0, failedCount: 0, skippedCount: 0 };
+      let firstError = '';
+      for (const [root, batch] of byRoot) {
+        const part = await window.renamer.apply({
+          rootPath: root,
+          items: batch,
+          verificationLevel: level,
+          dryRun: true,
+        });
+        if (part.error && !firstError) firstError = part.error;
+        totals.renamedCount += part.renamedCount;
+        totals.failedCount += part.failedCount;
+        totals.skippedCount += part.skippedCount;
+      }
+      const result: RenameResult = {
+        success: !firstError,
+        ...totals,
+        simulated: true,
+        error: firstError || undefined,
+      };
 
       if (result.error) {
         setNotice({ kind: 'error', text: result.error });
@@ -1040,9 +1321,9 @@ export default function App() {
           }.`,
         });
       }
-      if (rootPath) {
-        await loadRuns(rootPath);
-        await runScan(rootPath, rulesRef.current, scope, depth, true);
+      if (rootsRef.current.length > 0) {
+        await loadRuns(rootsRef.current);
+        await runScan(rootsRef.current, rulesRef.current, scope, depth, true);
       }
     } catch (cause) {
       setNotice({
@@ -1054,12 +1335,168 @@ export default function App() {
     }
   };
 
+  /**
+   * Feature 62: rebuild a past run's request and scan its folder again.
+   * The recipe restores exactly what the run was made under — rule, scope and
+   * depth window — so the preview the user sees is the run's own logic.
+   */
+  const reapplyRun = useCallback(
+    async (run: RunInfo) => {
+      const recipe = run.recipe;
+      if (!recipe) return;
+
+      const nextRules = fromSavedRule(recipe.rule);
+      rulesRef.current = nextRules;
+      setRules(nextRules);
+      setScope(recipe.scope);
+      setTab('workspace');
+      setNotice(null);
+
+      const restoredDepth: Depth = {
+        mode: recipe.depthMode,
+        level: recipe.depthLevel,
+        source: 'manual',
+      };
+      applyDepth(restoredDepth);
+      await openFolders([recipe.rootPath]);
+    },
+    [applyDepth, openFolders],
+  );
+
+  /** Feature 69: everything the palette can run, with fresh closures. */
+  const commands = useMemo<Command[]>(() => {
+    const list: Command[] = [
+      {
+        id: 'pick-folder',
+        label: 'Choose folder',
+        hint: 'Open a folder to scan',
+        keywords: 'open browse directory',
+        disabled: busy !== null,
+        run: () => void pickFolder(),
+      },
+      {
+        id: 'add-queue',
+        label: 'Add folder to queue',
+        hint: 'Scan several folders into one preview',
+        keywords: 'multi root batch',
+        disabled: busy !== null,
+        run: () => void addFolderToQueue(),
+      },
+      {
+        id: 'rescan',
+        label: 'Rescan',
+        hint: 'Re-read the current folder(s)',
+        keywords: 'refresh',
+        disabled: busy !== null || roots.length === 0,
+        run: () => rescan(),
+      },
+      {
+        id: 'select-window',
+        label: 'Select window',
+        hint: 'Tick every target in the depth window',
+        disabled: busy !== null || windowTargets.length === 0,
+        run: () => setMany(windowTargets, true),
+      },
+      {
+        id: 'clear-selection',
+        label: 'Clear selection',
+        disabled: busy !== null || activeSelection.length === 0,
+        run: () => setMany(windowTargets, false),
+      },
+      {
+        id: 'simulate',
+        label: 'Simulate',
+        hint: 'Run every check without touching disk',
+        disabled: activeSelection.length === 0 || busy !== null,
+        run: () => void simulate(),
+      },
+      {
+        id: 'apply',
+        label: `Rename ${activeSelection.length} selected`,
+        hint: 'Commit the current selection',
+        keywords: 'apply run commit',
+        disabled: activeSelection.length === 0 || busy !== null,
+        run: () => void apply(),
+      },
+      {
+        id: 'toggle-groups',
+        label: groupsOpen ? 'Hide apply groups' : 'Show apply groups',
+        hint: 'Apply per folder or per status',
+        disabled: !scan,
+        run: () => setGroupsOpen((open) => !open),
+      },
+      {
+        id: 'history',
+        label: 'Open undo history',
+        hint: 'Revert past runs',
+        keywords: 'journal undo revert',
+        run: () => setTab('history'),
+      },
+      {
+        id: 'workspace',
+        label: 'Back to preview',
+        run: () => setTab('workspace'),
+      },
+      {
+        id: 'theme-paper',
+        label: 'Theme: Paper',
+        run: () => setTheme('paper'),
+      },
+      {
+        id: 'theme-darkroom',
+        label: 'Theme: Darkroom',
+        run: () => setTheme('darkroom'),
+      },
+      {
+        id: 'density',
+        label: density === 'compact' ? 'Row density: Comfortable' : 'Row density: Compact',
+        run: () => changeDensity(),
+      },
+      {
+        id: 'protected',
+        label: 'Protected names',
+        hint: 'Names the scan must never offer',
+        run: () => setProtectOpen(true),
+      },
+    ];
+    for (const mode of ['list', 'tree', 'diff', 'paths'] as const) {
+      list.push({
+        id: `view-${mode}`,
+        label: `View: ${mode[0].toUpperCase() + mode.slice(1)}`,
+        keywords: 'switch',
+        run: () => setView(mode),
+      });
+    }
+    for (const preset of presets) {
+      list.push({
+        id: `preset-${preset.id}`,
+        label: `Apply preset: ${preset.name}`,
+        hint: 'Saved rule and scope',
+        keywords: 'rule',
+        disabled: busy !== null,
+        run: () => applyPreset(preset.id),
+      });
+    }
+    return list;
+    // The closures inside are rebuilt each render anyway; these keys only
+    // decide when the list itself is worth recomputing.
+  }, [busy, roots, windowTargets, activeSelection, groupsOpen, scan, density, presets]);
+
   const pathMatch = /^([A-Za-z]:\\?)(.*)$/.exec(rootPath);
   const drive = pathMatch?.[1] ?? '';
   const rest = pathMatch?.[2] ?? rootPath;
 
   return (
     <div className="app">
+      {dragOver && (
+        <div className="drop-overlay" aria-hidden="true">
+          <div className="drop-card">
+            <FolderIcon />
+            <b>Drop to scan</b>
+            <span>One folder, or several to queue them</span>
+          </div>
+        </div>
+      )}
       <header>
         <div className="brand">
           <div className="mark" aria-hidden="true">
@@ -1114,11 +1551,56 @@ export default function App() {
           type="button"
           className="ghost"
           disabled={busy !== null}
+          title="Queue another folder into the same preview"
+          onClick={() => void addFolderToQueue()}
+        >
+          Add to queue
+        </button>
+
+        <button
+          type="button"
+          className="ghost"
+          title="Command palette (Ctrl+K)"
+          onClick={() => setPaletteOpen(true)}
+        >
+          ⌘ Commands
+        </button>
+
+        <button
+          type="button"
+          className="ghost"
+          disabled={busy !== null}
           onClick={() => void pickFolder()}
         >
           {rootPath ? 'Change folder' : 'Choose folder'}
         </button>
       </header>
+
+      {roots.length > 1 && (
+        <div className="queue-bar" aria-label="Folder queue">
+          <span className="queue-label">
+            {count(roots.length)} folders · one merged preview
+          </span>
+          <ul>
+            {roots.map((root) => (
+              <li key={root}>
+                <span className="queue-root" title={root}>
+                  {root}
+                </span>
+                <button
+                  type="button"
+                  className="quiet"
+                  aria-label={`Remove ${root} from the queue`}
+                  disabled={busy !== null}
+                  onClick={() => removeRoot(root)}
+                >
+                  ×
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       <div className="body">
         <Rail
@@ -1132,6 +1614,7 @@ export default function App() {
           onInfer={(relaxed) => void inferRule(undefined, relaxed)}
           ruleGaps={scan?.ruleGaps ?? []}
           presets={presets}
+          presetSuggestions={scan?.presetSuggestions ?? []}
           onSavePreset={savePreset}
           onApplyPreset={applyPreset}
           onDeletePreset={deletePreset}
@@ -1256,8 +1739,9 @@ export default function App() {
                   runs={runs}
                   loading={runsLoading}
                   busy={busy !== null}
-                  onRefresh={() => rootPath && void loadRuns(rootPath)}
+                  onRefresh={() => roots.length > 0 && void loadRuns(roots)}
                   onRevert={(run, only) => void revert(run, only)}
+                  onReapply={(run) => void reapplyRun(run)}
                   previewRevert={(logPath) => window.renamer.previewRevert({ logPath })}
                 />
               </div>
@@ -1366,6 +1850,15 @@ export default function App() {
                     <button
                       type="button"
                       className="quiet"
+                      aria-expanded={groupsOpen}
+                      title="Apply a subset as a group, per folder or per status"
+                      onClick={() => setGroupsOpen((open) => !open)}
+                    >
+                      Groups ({groups.length})
+                    </button>
+                    <button
+                      type="button"
+                      className="quiet"
                       aria-expanded={protectOpen}
                       title="Names the scan must never offer to rename"
                       onClick={() => setProtectOpen((open) => !open)}
@@ -1407,6 +1900,18 @@ export default function App() {
                     </button>
                   </div>
                 </div>
+
+                {groupsOpen && (
+                  <GroupPanel
+                    groups={groups}
+                    busy={busy !== null}
+                    onSelect={(items) => setMany(items, true)}
+                    onApply={(items) => {
+                      setMany(items, true);
+                      void apply(items);
+                    }}
+                  />
+                )}
 
                 {protectOpen && (
                   <div className="protect-panel">
@@ -1478,6 +1983,7 @@ export default function App() {
                     stats={stats}
                     expanded={expanded}
                     rootPath={scan.rootPath}
+                    roots={scan.roots ?? [scan.rootPath]}
                     onToggleItem={toggleOne}
                     onToggleBranch={toggleBranch}
                     onToggleRow={toggleOne}
@@ -1590,6 +2096,10 @@ export default function App() {
           )}
         </main>
       </div>
+
+      {paletteOpen && (
+        <CommandPalette commands={commands} onClose={() => setPaletteOpen(false)} />
+      )}
     </div>
   );
 }

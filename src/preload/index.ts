@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type {
   ApplyProgress,
   ApplyRequest,
@@ -41,6 +41,10 @@ const api: RenamerApi = {
   previewRevert: (request: RevertRequest) => ipcRenderer.invoke('fs:previewRevert', request),
   revert: (request: RevertRequest) => ipcRenderer.invoke('fs:revert', request),
   revealPath: (targetPath: string) => ipcRenderer.invoke('shell:reveal', targetPath),
+  // Feature 66: webUtils only exists in the preload, so the File object
+  // crosses the bridge and the path comes back as a plain string.
+  pathForFile: (file: File) => webUtils.getPathForFile(file),
+  isFolder: (targetPath: string) => ipcRenderer.invoke('fs:isFolder', targetPath),
   loadSettings: () => ipcRenderer.invoke('settings:load'),
   saveSettings: (settings: AppSettings) => ipcRenderer.invoke('settings:save', settings),
 };

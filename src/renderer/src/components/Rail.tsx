@@ -7,6 +7,7 @@ import type {
   InsertStep,
   ItemScope,
   NumberingStep,
+  PresetSuggestion,
   ReplaceStep,
   ReplaceTextStep,
   RuleType,
@@ -130,6 +131,7 @@ export function Rail({
   onInfer,
   ruleGaps,
   presets,
+  presetSuggestions,
   onSavePreset,
   onApplyPreset,
   onDeletePreset,
@@ -159,6 +161,8 @@ export function Rail({
   presets: Preset[];
   onSavePreset: (name: string) => void;
   onApplyPreset: (id: string) => void;
+  /** Feature 17: presets that fit the names just scanned, best evidence first. */
+  presetSuggestions: PresetSuggestion[];
   onDeletePreset: (id: string) => void;
   /** Rescan with the current rule: used after a change that must not wait for typing. */
   onRescan: () => void;
@@ -1125,6 +1129,53 @@ export function Rail({
       </RailSection>
 
       <RailSection title="Presets" hint="Save the current rule and scope, then reuse them.">
+        {(() => {
+          // Feature 17: only real evidence is offered. A preset must match at
+          // least two scanned names AND half of them; one lucky match is a
+          // coincidence, not a convention.
+          const suggested = presetSuggestions
+            .map((entry) => ({
+              entry,
+              preset: presets.find((candidate) => candidate.id === entry.presetId),
+            }))
+            .filter(
+              (candidate): candidate is { entry: PresetSuggestion; preset: Preset } =>
+                candidate.preset !== undefined &&
+                candidate.entry.matched >= 2 &&
+                candidate.entry.matched * 2 >= candidate.entry.total,
+            )
+            .sort(
+              (a, b) =>
+                b.entry.matched / b.entry.total - a.entry.matched / a.entry.total ||
+                b.entry.matched - a.entry.matched,
+            )
+            .slice(0, 3);
+
+          if (suggested.length === 0) return null;
+          return (
+            <div className="preset-suggest" data-testid="preset-suggest">
+              <p className="preset-suggest-title">Fits this folder</p>
+              <ul>
+                {suggested.map(({ entry, preset }) => (
+                  <li key={preset.id}>
+                    <button
+                      type="button"
+                      className="preset-apply"
+                      disabled={busy}
+                      title={`Apply “${preset.name}”`}
+                      onClick={() => onApplyPreset(preset.id)}
+                    >
+                      <b>{preset.name}</b>
+                      <small>
+                        {entry.matched} of {entry.total} names fit
+                      </small>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          );
+        })()}
         <div className="preset-save">
           <input
             className="field"

@@ -11,10 +11,12 @@ import type {
   DepthSource,
   ItemScope,
   ReplaceStep,
+  RuleSpec,
   RuleType,
   SmartRuleRequest,
+  TypeRules,
 } from './types';
-import { MAX_PADDING, MAX_START } from './replace.ts';
+import { MAX_PADDING, MAX_START, cleanSteps } from './replace.ts';
 
 /** One rule slot as stored: no transient editor state (problems, notes). */
 export interface SavedSlot {
@@ -223,7 +225,7 @@ function sanitizeSlot(raw: unknown, fallback: SavedSlot): SavedSlot {
   };
 }
 
-function sanitizeRule(raw: unknown): SavedRule {
+export function sanitizeRule(raw: unknown): SavedRule {
   const fallback = defaultRule();
   if (!isObject(raw)) return fallback;
   return {
@@ -326,6 +328,30 @@ export function sanitizeSettings(raw: unknown): AppSettings {
     presets: sanitizePresets(raw.presets),
     density: raw.density === 'compact' ? 'compact' : 'comfortable',
     protectedNames: sanitizeProtected(raw.protectedNames),
+  };
+}
+
+/**
+ * The rule one saved slot expresses, or undefined when it has none.
+ *
+ * This is the persisted-slot twin of the editor's `ruleSpecOf`: presets are
+ * saved rules, so the engine must be able to evaluate them without dragging
+ * editor-only state (problems, notes) into the question.
+ */
+export function savedSlotSpec(slot: SavedSlot): RuleSpec | undefined {
+  if (slot.mode === 'replace') {
+    const steps = cleanSteps(slot.steps);
+    return steps.length > 0 ? { kind: 'replace', steps } : undefined;
+  }
+  const pattern = slot.pattern.trim();
+  return pattern ? { kind: 'pattern', pattern } : undefined;
+}
+
+/** Both of a saved rule's per-type specs, either possibly absent. */
+export function savedRuleSpecs(rule: SavedRule): TypeRules {
+  return {
+    files: savedSlotSpec(rule.files),
+    folders: savedSlotSpec(rule.folders),
   };
 }
 

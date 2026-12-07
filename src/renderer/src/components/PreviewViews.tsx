@@ -8,6 +8,7 @@ import {
   boxState,
   flattenTree,
   isTarget,
+  parentLabelFor,
   relativeSegments,
   type Plan,
   type TreeRow,
@@ -47,7 +48,9 @@ export const VIEW_NOTES: Record<ViewMode, string> = {
   paths: 'Highlighted segments change on disk; the rest stay put',
 };
 
-function parentLabel(item: RenameItem, rootPath: string): string {
+function parentLabel(item: RenameItem, rootPath: string, roots?: string[]): string {
+  // Multi-root previews resolve each item against its own root.
+  if (roots && roots.length > 0) return parentLabelFor(item, roots);
   const segments = relativeSegments(item.oldPath, rootPath);
   return segments.slice(0, -1).join('\\') || 'root';
 }
@@ -108,6 +111,7 @@ export function PreviewViews({
   onSetMany,
   emptyNote,
   density,
+  roots,
 }: {
   view: ViewMode;
   tree: TreeNode[];
@@ -122,6 +126,8 @@ export function PreviewViews({
   /** Shown instead of "Nothing to show." when a filter hides every row. */
   emptyNote?: string;
   rootPath: string;
+  /** Every root in the preview; present whenever the queue has several. */
+  roots?: string[];
   onToggleItem: (item: RenameItem) => void;
   onToggleBranch: (node: TreeNode) => void;
   onToggleRow: (item: RenameItem) => void;
@@ -389,7 +395,7 @@ export function PreviewViews({
                     </span>
                     <span className="sub">
                       {item.type === 'directory' ? 'Folder' : 'File'} ·{' '}
-                      {parentLabel(item, rootPath)}
+                      {parentLabel(item, rootPath, roots)}
                     </span>
                   </td>
                   <td className="arrow-cell">→</td>
@@ -472,7 +478,7 @@ export function PreviewViews({
                 )}
                 <div className="dsub">
                   {item.type === 'directory' ? 'Folder' : 'File'} ·{' '}
-                  {parentLabel(item, rootPath)}
+                  {parentLabel(item, rootPath, roots)}
                 </div>
               </div>
               <div style={{ textAlign: 'right', paddingRight: 2 }}>

@@ -3,6 +3,7 @@ import path from 'path';
 import * as Inference from './inference.ts';
 import { withinDepth } from '../shared/depth.ts';
 import type {
+  PresetSuggestion,
   RenameItem,
   RenameResult,
   RevertPlan,
@@ -18,6 +19,8 @@ import type {
   RuleType,
   TypeRules,
 } from '../shared/types';
+import type { Preset } from '../shared/settings.ts';
+import { savedRuleSpecs } from '../shared/settings.ts';
 import { checkBatch, describeTargetProblem } from '../shared/names.ts';
 import {
   applyReplaceSteps,
@@ -339,6 +342,50 @@ export class Renamer {
     } catch (err) {
       return { ...empty, error: err instanceof Error ? err.message : String(err) };
     }
+  }
+
+  /**
+   * Feature 17: how well each saved preset fits a scanned name set.
+   *
+   * The preset's own per-type rules are compiled with the SAME compiler and
+   * run through the SAME evaluator as a scan, so a suggestion counts exactly
+   * the names that rule would actually match. A preset whose rule cannot
+   * compile is skipped, never thrown: a broken saved rule must not break a
+   * scan. Numbering counters restart per type, mirroring a fresh scan.
+   */
+  static suggestPresets(presets: readonly Preset[], items: readonly RenameItem[]): PresetSuggestion[] {
+    const suggestions: PresetSuggestion[] = [];
+
+    for (const preset of presets) {
+      const specs = savedRuleSpecs(preset.rule);
+      const compiled: Partial<Record<RuleType, CompiledRule | null>> = {};
+      try {
+        compiled.files = this.compileRule(specs.files, 'File rule');
+        compiled.folders = this.compileRule(specs.folders, 'Folder rule');
+      } catch {
+        continue; // An unusable preset is never suggested.
+      }
+
+      const counters = { files: 0, folders: 0 };
+      let matched = 0;
+      let total = 0;
+
+      for (const item of items) {
+        const type = item.type === 'directory' ? 'folders' : 'files';
+        const rule = compiled[type];
+        if (!rule) continue; // This preset does not speak for this type.
+        total += 1;
+
+        const isDir = item.type === 'directory';
+        const newName = this.evaluateName(rule, item.oldName, isDir, counters[type]);
+        if (!rule.regex) counters[type] += 1;
+        if (newName !== null) matched += 1;
+      }
+
+      if (total > 0) suggestions.push({ presetId: preset.id, matched, total });
+    }
+
+    return suggestions;
   }
 
   /**

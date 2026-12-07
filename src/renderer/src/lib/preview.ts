@@ -1,5 +1,5 @@
 import type { DepthMode, RenameItem } from '../../../shared/types';
-import { withinDepth } from '../../../shared/depth';
+import { withinDepth } from '../../../shared/depth.ts';
 
 export type BoxState = 'on' | 'off' | 'part';
 
@@ -13,6 +13,12 @@ export interface TreeNode {
   children: TreeNode[];
   /** 1-based below the scan root. */
   depth: number;
+  /**
+   * The scan root this node hangs from. Present on every node built by
+   * `buildTree`; the multi-root queue gives each root its own forest entry,
+   * so a node's paths are always resolved against ITS root, not the first one.
+   */
+  root: string;
 }
 
 export interface TreeStats {
@@ -110,44 +116,95 @@ export function matchesStatusChips(
  * window) still appears as a container because it is an ancestor of something
  * that is. That is what lets the tree show `Team X (AR)` without offering it
  * for renaming.
+ *
+ * One root produces the plain tree. Several roots (the multi-root queue)
+ * produce a forest: each root becomes a virtual container node whose children
+ * are that root's own hierarchy, so two folders with the same name under
+ * different roots can never collide.
  */
-export function buildTree(rootPath: string, items: RenameItem[]): TreeNode[] {
-  const root = normalizeRoot(rootPath);
-  const index = new Map<string, TreeNode>();
-  const tops: TreeNode[] = [];
+export function buildTree(rootPath: string | string[], items: RenameItem[]): TreeNode[] {
+  const roots = (Array.isArray(rootPath) ? rootPath : [rootPath]).map(normalizeRoot);
+  if (roots.length === 0) return [];
 
-  for (const item of items) {
-    const segments = relativeSegments(item.oldPath, root);
-    if (segments.length === 0) continue;
+  const forest: TreeNode[] = [];
+  for (const root of roots) {
+    const index = new Map<string, TreeNode>();
+    const tops: TreeNode[] = [];
+    const rootNode: TreeNode = {
+      key: root,
+      name: baseNameOf(root),
+      item: null,
+      children: tops,
+      depth: 0,
+      root,
+    };
 
-    let parent: TreeNode | null = null;
-    let acc = root;
+    const prefix = `${root}\\`.toLowerCase();
+    for (const item of items) {
+      // A forest must not adopt another root's items: relativeSegments falls
+      // back to the basename for foreign paths, which would duplicate rows.
+      if (!item.oldPath.replace(/\//g, '\\').toLowerCase().startsWith(prefix)) continue;
+      const segments = relativeSegments(item.oldPath, root);
+      if (segments.length === 0) continue;
 
-    for (let i = 0; i < segments.length; i++) {
-      const segment = segments[i];
-      acc = `${acc}\\${segment}`;
-      const key = acc.toLowerCase();
-      let node = index.get(key);
-      if (!node) {
-        node = {
-          key: acc,
-          name: segment,
-          item: null,
-          children: [],
-          depth: i + 1,
-        };
-        index.set(key, node);
-        if (parent) parent.children.push(node);
-        else tops.push(node);
+      let parent: TreeNode | null = null;
+      let acc = root;
+
+      for (let i = 0; i < segments.length; i++) {
+        const segment = segments[i];
+        acc = `${acc}\\${segment}`;
+        const key = acc.toLowerCase();
+        let node = index.get(key);
+        if (!node) {
+          node = {
+            key: acc,
+            name: segment,
+            item: null,
+            children: [],
+            depth: i + 1,
+            root,
+          };
+          index.set(key, node);
+          if (parent) parent.children.push(node);
+          else tops.push(node);
+        }
+        parent = node;
       }
-      parent = node;
+
+      if (parent) parent.item = item;
     }
 
-    if (parent) parent.item = item;
+    sortTree(tops);
+    // A single root keeps the classic shape: no synthetic container row.
+    if (roots.length === 1) return tops;
+    forest.push(rootNode);
   }
 
-  sortTree(tops);
-  return tops;
+  return forest;
+}
+
+/** The last segment of a path, without importing `node:path`. */
+export function baseNameOf(target: string): string {
+  return target.slice(Math.max(target.lastIndexOf('\\'), target.lastIndexOf('/')) + 1);
+}
+
+/**
+ * The scan root an item belongs to: the longest queued root that contains it.
+ * Falls back to the first root, which is correct for single-root scans.
+ */
+export function rootOf(item: RenameItem, roots: readonly string[]): string {
+  let best = '';
+  for (const root of roots) {
+    const normalized = normalizeRoot(root);
+    const prefix = `${normalized}\\`;
+    if (
+      item.oldPath.toLowerCase().startsWith(prefix.toLowerCase()) &&
+      normalized.length > best.length
+    ) {
+      best = normalized;
+    }
+  }
+  return best || normalizeRoot(roots[0] ?? '');
 }
 
 function sortTree(nodes: TreeNode[]): void {
@@ -272,12 +329,19 @@ export function expandableKeys(
 }
 
 export function oldPathOf(row: TreeRow, rootPath: string): string {
-  return `${normalizeRoot(rootPath)}\\${row.chain.map((node) => node.name).join('\\')}`;
+  // The node key IS the absolute current path; using it keeps multi-root
+  // forests correct, where the first root would be the wrong base.
+  void rootPath;
+  return row.node.key;
 }
 
 export function newPathOf(row: TreeRow, rootPath: string): string {
-  const segments = row.chain.map((node) => node.item?.newName ?? node.name);
-  return `${normalizeRoot(rootPath)}\\${segments.join('\\')}`;
+  const base = normalizeRoot(row.node.root ?? rootPath);
+  // In a forest the chain starts at the virtual root; skip it.
+  const segments = row.chain
+    .filter((node) => node.key !== base)
+    .map((node) => node.item?.newName ?? node.name);
+  return `${base}\\${segments.join('\\')}`;
 }
 
 /** Longest common prefix/suffix, so only the changed characters are marked. */
@@ -305,4 +369,87 @@ export function depthFromExample(current: string, rootPath: string): number | nu
 
   const segments = value.split(/[\\/]+/).filter(Boolean);
   return segments.length || null;
+}
+
+/**
+ * Feature 70: the apply groups offered over the visible rows.
+ *
+ * Folders group by the item's own parent directory; statuses mirror the
+ * header chips. A group carries its targets separately from its rows, so the
+ * Apply button can be honest: a group full of blocked rows offers nothing to
+ * apply, and a mixed group applies only what is actually ready.
+ */
+export interface ApplyGroup {
+  id: string;
+  kind: 'folder' | 'status';
+  label: string;
+  /** Every visible row in the group. */
+  items: RenameItem[];
+  /** The rows a group apply would actually rename. */
+  targets: RenameItem[];
+}
+
+/** The parent directory of an item, relative to its own scan root. */
+export function parentLabelFor(item: RenameItem, roots: readonly string[]): string {
+  const root = rootOf(item, roots);
+  const segments = relativeSegments(item.oldPath, root);
+  const parent = segments.slice(0, -1).join('\\');
+  if (parent) return parent;
+  // Directly under the root: name the root so multi-root previews can tell
+  // the top levels apart.
+  return roots.length > 1 ? baseNameOf(root) : 'root';
+}
+
+export function buildGroups(
+  items: readonly RenameItem[],
+  roots: readonly string[],
+  plan: Plan,
+): ApplyGroup[] {
+  const groups: ApplyGroup[] = [];
+  const finalize = (
+    id: string,
+    kind: ApplyGroup['kind'],
+    label: string,
+    members: RenameItem[],
+  ) => {
+    if (members.length === 0) return;
+    groups.push({
+      id,
+      kind,
+      label,
+      items: members,
+      targets: members.filter((item) => isTarget(item, plan)),
+    });
+  };
+
+  // Status groups first: they answer "commit everything that is ready".
+  finalize('status-ready', 'status', 'Ready to rename', items.filter((i) => isTarget(i, plan)));
+  finalize(
+    'status-blocked',
+    'status',
+    'Blocked (conflicts)',
+    items.filter((i) => plan.blocked.has(i.oldPath)),
+  );
+  finalize(
+    'status-need',
+    'status',
+    'Need you (no match)',
+    items.filter((i) => !i.matched && !plan.blocked.has(i.oldPath)),
+  );
+
+  // Folder groups, sorted by path so the panel reads like the tree.
+  const byFolder = new Map<string, RenameItem[]>();
+  for (const item of items) {
+    const label = parentLabelFor(item, roots);
+    const list = byFolder.get(label);
+    if (list) list.push(item);
+    else byFolder.set(label, [item]);
+  }
+  for (const [label, members] of [...byFolder.entries()].sort((a, b) =>
+    a[0].localeCompare(b[0], undefined, { numeric: true, sensitivity: 'base' }),
+  )) {
+    finalize(`folder:${label}`, 'folder', label, members);
+  }
+
+  return groups;
 }

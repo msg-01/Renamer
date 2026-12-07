@@ -2468,3 +2468,267 @@ tr:hover .reveal,
   font-size: 10px;
   color: var(--muted);
 }
+
+/* ---------------- preset suggestions (feature 17) ---------------- */
+
+.preset-suggest {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--accent-line);
+  border-radius: 8px;
+  background: var(--accent-soft);
+}
+.preset-suggest-title {
+  margin: 0 0 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.preset-suggest ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.preset-suggest .preset-apply {
+  border-color: var(--accent-line);
+}
+
+/* ---------------- drag & drop (feature 66) ---------------- */
+
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--bg) 55%, transparent);
+  backdrop-filter: blur(2px);
+  pointer-events: none;
+}
+.drop-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 26px 42px;
+  border: 2px dashed var(--accent);
+  border-radius: 14px;
+  background: var(--panel);
+  box-shadow: var(--shadow-md);
+  color: var(--ink);
+}
+.drop-card svg {
+  width: 28px;
+  height: 28px;
+  color: var(--accent);
+}
+.drop-card b {
+  font-size: 14px;
+  font-weight: 600;
+}
+.drop-card span {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+/* ---------------- folder queue (feature 61) ---------------- */
+
+.queue-bar {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--sunk);
+}
+.queue-label {
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.queue-bar ul {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+}
+.queue-bar li {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px 2px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--panel);
+  font-size: 11.5px;
+  max-width: 320px;
+}
+.queue-root {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+.queue-bar li button {
+  padding: 0 6px;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+/* ---------------- command palette (feature 69) ---------------- */
+
+.palette-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  justify-content: center;
+  padding-top: 12vh;
+  background: color-mix(in srgb, var(--bg) 55%, transparent);
+  backdrop-filter: blur(2px);
+}
+.palette {
+  width: min(520px, calc(100vw - 48px));
+  align-self: flex-start;
+  display: flex;
+  flex-direction: column;
+  max-height: 60vh;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: var(--shadow-md);
+  overflow: hidden;
+}
+.palette-input {
+  flex: none;
+  padding: 12px 16px;
+  border: none;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 14px;
+}
+.palette-input:focus {
+  outline: none;
+}
+.palette-list {
+  list-style: none;
+  margin: 0;
+  padding: 6px;
+  overflow-y: auto;
+}
+.palette-item {
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.palette-item:hover:not(:disabled) {
+  background: var(--sunk);
+}
+.palette-item.active {
+  background: var(--accent-soft);
+}
+.palette-item:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.palette-label {
+  flex: none;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.palette-hint {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--muted);
+}
+.palette-empty {
+  margin: 0;
+  padding: 18px 16px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* ---------------- apply groups (feature 70) ---------------- */
+
+.group-panel {
+  margin: 0 0 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--sunk);
+}
+.group-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.group-head strong {
+  font-size: 12px;
+  font-weight: 600;
+}
+.group-head span {
+  font-size: 11px;
+  color: var(--muted);
+}
+.group-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 10px 0 0;
+  padding: 0;
+}
+.group-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+}
+.group-list li.status-group {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+.group-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink);
+}
+.group-count {
+  flex: none;
+  font-size: 11px;
+  color: var(--muted);
+}
+.group-empty {
+  margin: 0;
+  font-size: 11px;
+  color: var(--muted);
+}

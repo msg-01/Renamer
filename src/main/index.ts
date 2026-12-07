@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { Renamer, ScanCancelledError, resolveRenamedPath } from './renamer';
 import { createSettingsStore, type SettingsStore } from './settingsStore';
 import { checkBatch } from '../shared/names';
+import { sanitizeRule } from '../shared/settings.ts';
 import { Verifier, type ItemSnapshot } from './verifier';
 import type {
   ApplyRequest,
@@ -23,6 +24,8 @@ import type {
   RenameResult,
   RevertRequest,
   RunInfo,
+  RunRecipe,
+  RunRecipeInput,
   ScanRequest,
   ScanResult,
   TargetCheckRequest,
@@ -59,6 +62,35 @@ const scanKey = (senderId: number, scanId: number) => `${senderId}:${scanId}`;
 
 const errorMessage = (cause: unknown): string =>
   cause instanceof Error ? cause.message : String(cause);
+
+const SCOPES: ReadonlySet<string> = new Set(['files', 'folders', 'both']);
+const DEPTH_MODES: ReadonlySet<string> = new Set(['from', 'only']);
+
+/**
+ * Feature 62: turns anything a renderer (or a hand-edited sidecar) claims is a
+ * run recipe into a valid one, or null. The rule goes through the same
+ * sanitizer settings use, so a malformed payload can at worst drop the
+ * recipe, never corrupt the journal folder.
+ */
+function sanitizeRunRecipe(raw: unknown): RunRecipe | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const record = raw as Record<string, unknown>;
+  const rootPath = typeof record.rootPath === 'string' ? record.rootPath : '';
+  if (!rootPath || !isAbsolute(rootPath)) return null;
+  const scope = SCOPES.has(String(record.scope)) ? (record.scope as ItemScope) : 'folders';
+  const depthMode = DEPTH_MODES.has(String(record.depthMode))
+    ? (record.depthMode as RunRecipe['depthMode'])
+    : 'from';
+  const level = Number(record.depthLevel);
+  return {
+    version: 1,
+    rootPath,
+    scope,
+    depthLevel: Number.isInteger(level) && level >= 1 && level <= 64 ? level : 1,
+    depthMode,
+    rule: sanitizeRule(record.rule),
+  };
+}
 
 /** Absolute, no trailing separator (except a bare drive root like `C:\`). */
 function normalizeDir(input: string): string {
@@ -151,6 +183,21 @@ async function listRuns(rootPath: string): Promise<RunInfo[]> {
       const undoFile = file.replace(/^renames-/, 'undo-').replace(/\.csv$/i, '.ps1');
       const undoPath = join(logDir, undoFile);
 
+      // Feature 62: the recipe sidecar records what the run was made under.
+      // Older journals have none and simply cannot be re-applied.
+      const recipeFile = file.replace(/^renames-/, 'recipe-').replace(/\.csv$/i, '.json');
+      const recipePath = join(logDir, recipeFile);
+      let recipe: RunRecipe | undefined;
+      const recipeText = await fs.readFile(recipePath, 'utf8').catch(() => '');
+      if (recipeText) {
+        try {
+          const parsed = sanitizeRunRecipe(JSON.parse(recipeText));
+          if (parsed) recipe = parsed;
+        } catch {
+          // A corrupt sidecar is not a reason to hide the run.
+        }
+      }
+
       runs.push({
         logPath,
         undoPath: (await exists(undoPath)) ? undoPath : undefined,
@@ -159,6 +206,10 @@ async function listRuns(rootPath: string): Promise<RunInfo[]> {
         failedCount,
         pendingCount,
         itemCount: rows.length,
+        // The journal always lives in <root>\_rename_logs, so the run's own
+        // scan root is the log folder's parent.
+        rootPath: dirname(logDir),
+        recipe,
       });
     }
   }
@@ -367,6 +418,9 @@ function registerIpc(settingsStore: SettingsStore): void {
       const { collisions } = Renamer.checkCollisions(items);
       const existing = await Renamer.findExistingTargets(items, () => stopped);
       const ruleGaps = Renamer.missingRules(scope, request.rules);
+      // Feature 17: presets are judged against the names this scan produced,
+      // with the same engine, so a suggestion is evidence, not a guess.
+      const presetSuggestions = Renamer.suggestPresets(settings.presets, items);
 
       approvedRoots.add(rootPath.toLowerCase());
 
@@ -375,7 +429,7 @@ function registerIpc(settingsStore: SettingsStore): void {
       scanSnapshots.set(event.sender.id, { rootPath, items });
       event.sender.once('destroyed', () => scanSnapshots.delete(event.sender.id));
 
-      return { rootPath, items, collisions, existing, ruleGaps };
+      return { rootPath, items, collisions, existing, ruleGaps, presetSuggestions };
     } catch (cause) {
       if (cause instanceof ScanCancelledError) {
         return { rootPath: request?.rootPath ?? '', items: [], collisions: [], existing: [], cancelled: true };
@@ -555,6 +609,29 @@ function registerIpc(settingsStore: SettingsStore): void {
         if (!result.verification.ok) result.success = false;
       }
 
+      // Feature 62: store the scan recipe beside the journal so History can
+      // rebuild this exact request later. Only a run that actually wrote a
+      // journal gets one; a dry run moves nothing and records nothing.
+      if (!dryRun && result.logPath && request.recipe) {
+        const sanitized = sanitizeRunRecipe({
+          rootPath,
+          scope: request.recipe.scope,
+          depthLevel: request.recipe.depthLevel,
+          depthMode: request.recipe.depthMode,
+          rule: request.recipe.rule,
+        });
+        if (sanitized) {
+          const recipePath = result.logPath
+            .replace(/renames-/, 'recipe-')
+            .replace(/\.csv$/i, '.json');
+          await fs
+            .writeFile(recipePath, JSON.stringify(sanitized, null, 2), 'utf8')
+            .catch(() => {
+              // A missing sidecar costs the re-apply button, never the run.
+            });
+        }
+      }
+
       // Names on disk may have moved: the preview snapshot is stale until
       // the next completed scan. A dry run moves nothing and keeps it.
       if (!dryRun) scanSnapshots.delete(event.sender.id);
@@ -622,6 +699,14 @@ function registerIpc(settingsStore: SettingsStore): void {
     if (typeof targetPath === 'string' && isAbsolute(targetPath)) {
       shell.showItemInFolder(targetPath);
     }
+  });
+
+  // Feature 66: a dropped path is only worth scanning when it is a folder.
+  // Read-only: a stat, nothing more.
+  ipcMain.handle('fs:isFolder', async (_event, targetPath: string): Promise<boolean> => {
+    if (typeof targetPath !== 'string' || !isAbsolute(targetPath)) return false;
+    const stat = await fs.stat(targetPath).catch(() => null);
+    return stat?.isDirectory() ?? false;
   });
 }
 

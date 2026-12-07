@@ -1,4 +1,4 @@
-import type { AppSettings } from './settings';
+import type { AppSettings, SavedRule } from './settings';
 
 export type RenameStatus = 'PENDING' | 'OK' | 'SKIPPED' | 'FAILED';
 export type ItemType = 'file' | 'directory';
@@ -341,6 +341,11 @@ export interface ScanRequest {
 
 export interface ScanResult {
   rootPath: string;
+  /**
+   * Every root the preview covers, in queue order. A single-root scan has
+   * exactly one entry; the multi-root queue merges one scan per root.
+   */
+  roots?: string[];
   items: RenameItem[];
   /** Rows the shared batch rule flags as collisions (duplicates or another row's current name). */
   collisions: RenameItem[];
@@ -351,12 +356,27 @@ export interface ScanResult {
    * interface says so; it must never look like those items vanished.
    */
   ruleGaps?: RuleType[];
+  /**
+   * Feature 17: how well each saved preset fits the names just scanned.
+   * Main evaluates the presets with the same engine the scan used, so a
+   * suggestion can never claim a match the rule would not make.
+   */
+  presetSuggestions?: PresetSuggestion[];
   error?: string;
   /**
    * True when the scan was stopped before it finished. The preview keeps
    * whatever it showed before; a cancelled scan never paints a half-tree.
    */
   cancelled?: boolean;
+}
+
+/** Feature 17: one preset's fit against the scanned names. */
+export interface PresetSuggestion {
+  presetId: string;
+  /** In-scope names the preset's rule matches. */
+  matched: number;
+  /** In-scope names the preset's rule was tried on. */
+  total: number;
 }
 
 export interface ApplyRequest {
@@ -368,7 +388,30 @@ export interface ApplyRequest {
    * rename and all journal writes. The result reports what would happen.
    */
   dryRun?: boolean;
+  /**
+   * Feature 62: the scan recipe behind this run. When present and the run
+   * writes a journal, main stores it beside the journal so History can
+   * re-apply the same rule to the same folder later.
+   */
+  recipe?: RunRecipeInput;
 }
+
+/**
+ * The scan parameters a run was made under, persisted with its journal.
+ * `rootPath` is the folder the scan covered — the journal's own folder may be
+ * a subfolder of it, so it is recorded rather than derived.
+ */
+export interface RunRecipe {
+  version: 1;
+  rootPath: string;
+  scope: ItemScope;
+  depthLevel: number;
+  depthMode: DepthMode;
+  rule: SavedRule;
+}
+
+/** What the renderer sends with an apply; main sanitizes before storing. */
+export type RunRecipeInput = Omit<RunRecipe, 'version' | 'rootPath'>;
 
 /**
  * Re-checks target existence after a name is edited in the preview.
@@ -397,6 +440,14 @@ export interface RunInfo {
    */
   pendingCount: number;
   itemCount: number;
+  /** The scan root the run happened in (the journal's grandparent folder). */
+  rootPath: string;
+  /**
+   * Feature 62: the rule and scope the run was made under, when the run was
+   * written by a version that stores it. Absent on older journals, which
+   * cannot be re-applied — the rule is simply not known.
+   */
+  recipe?: RunRecipe;
 }
 
 export interface RevertRequest {
@@ -479,6 +530,14 @@ export interface RenamerApi {
   previewRevert(request: RevertRequest): Promise<RevertPlan>;
   revert(request: RevertRequest): Promise<RenameResult>;
   revealPath(targetPath: string): Promise<void>;
+  /**
+   * Feature 66: resolves a dropped File to its on-disk path. Must run in the
+   * preload (`webUtils` is not reachable from a sandboxed renderer), so the
+   * bridge carries the File object itself.
+   */
+  pathForFile(file: File): string;
+  /** True when the path exists and is a directory. Read only. */
+  isFolder(targetPath: string): Promise<boolean>;
   /**
    * Reads the persisted settings. Never rejects: a missing or corrupt file
    * yields defaults, and an unreadable document is kept beside the settings
