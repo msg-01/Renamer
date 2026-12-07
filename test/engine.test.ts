@@ -25,6 +25,7 @@ import {
 } from '../src/shared/names.ts';
 import { etaLabel } from '../src/renderer/src/lib/format.ts';
 import { fuzzyScore, rankCommands, type Command } from '../src/renderer/src/lib/commands.ts';
+import { sanitizeRunRecipe } from '../src/main/recipe.ts';
 import {
   buildGroups,
   buildTree,
@@ -2522,6 +2523,31 @@ async function main() {
     const groups = buildGroups(items, roots, plan);
     check('status and folder groups exist', groups.map((g) => g.id), ['status-ready', 'folder:One', 'folder:Two']);
     check('a group carries only ready targets', groups[0].targets.length, 2);
+  }
+
+  console.log('\n=== 39. a run recipe is sanitized at the trust boundary ===');
+  {
+    const good = sanitizeRunRecipe({
+      version: 1,
+      rootPath: 'C:\\lib',
+      scope: 'files',
+      depthLevel: 3,
+      depthMode: 'only',
+      rule: { files: { mode: 'pattern', pattern: '^(?<base>.+)_[0-9a-f]{6}$' }, folders: { mode: 'pattern', pattern: '' } },
+    });
+    check('a valid recipe survives', good?.rootPath, 'C:\\lib');
+    check('its scope survives', good?.scope, 'files');
+    check('its depth survives', good?.depthLevel, 3);
+
+    check('a relative root is refused', sanitizeRunRecipe({ rootPath: 'lib' }), null);
+    check('a non-object is refused', sanitizeRunRecipe('recipe'), null);
+    check('null is refused', sanitizeRunRecipe(null), null);
+
+    const junk = sanitizeRunRecipe({ rootPath: 'C:\\lib', scope: 'everything', depthLevel: 999, depthMode: 'sideways', rule: 'nope' });
+    check('junk scope falls back, not throws', junk?.scope, 'folders');
+    check('junk depth falls back to 1', junk?.depthLevel, 1);
+    check('junk depth mode falls back', junk?.depthMode, 'from');
+    check('a junk rule sanitizes to the default rule', junk?.rule.files.mode, 'smart');
   }
 
   console.log(`\n${failures === 0 ? 'ALL TESTS PASSED' : `${failures} TEST(S) FAILED`}`);

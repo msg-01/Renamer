@@ -372,6 +372,27 @@ export function depthFromExample(current: string, rootPath: string): number | nu
 }
 
 /**
+ * Splits a selection by owning root, in first-seen order.
+ *
+ * Main refuses items outside an apply request's root, so a merged preview's
+ * selection must be sent as one request per root. Both apply and simulate use
+ * this so the two can never disagree about which batch an item belongs to.
+ */
+export function splitByRoot(
+  items: readonly RenameItem[],
+  roots: readonly string[],
+): Map<string, RenameItem[]> {
+  const byRoot = new Map<string, RenameItem[]>();
+  for (const item of items) {
+    const root = rootOf(item, roots);
+    const list = byRoot.get(root);
+    if (list) list.push(item);
+    else byRoot.set(root, [item]);
+  }
+  return byRoot;
+}
+
+/**
  * Feature 70: the apply groups offered over the visible rows.
  *
  * Folders group by the item's own parent directory; statuses mirror the

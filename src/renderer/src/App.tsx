@@ -42,6 +42,7 @@ import {
   pruneTree,
   matchesStatusChips,
   rootOf,
+  splitByRoot,
   type Plan,
   type StatusChip,
   type TreeNode,
@@ -239,6 +240,17 @@ export default function App() {
 
         const good = results.filter((result) => !result.error);
         const failed = results.filter((result) => result.error);
+        // Suggestions are computed per root; a merged preview must sum them,
+        // or the counts would describe only the first folder.
+        const suggestionTotals = new Map<string, { matched: number; total: number }>();
+        for (const result of good) {
+          for (const entry of result.presetSuggestions ?? []) {
+            const acc = suggestionTotals.get(entry.presetId) ?? { matched: 0, total: 0 };
+            acc.matched += entry.matched;
+            acc.total += entry.total;
+            suggestionTotals.set(entry.presetId, acc);
+          }
+        }
         const merged: ScanResult = {
           rootPath: targets[0] ?? '',
           roots: good.map((result) => result.rootPath),
@@ -246,7 +258,10 @@ export default function App() {
           collisions: good.flatMap((result) => result.collisions),
           existing: good.flatMap((result) => result.existing),
           ruleGaps: [...new Set(good.flatMap((result) => result.ruleGaps ?? []))],
-          presetSuggestions: good[0]?.presetSuggestions ?? [],
+          presetSuggestions: [...suggestionTotals.entries()].map(([presetId, counts]) => ({
+            presetId,
+            ...counts,
+          })),
           error:
             good.length === 0
               ? failed[0]?.error
@@ -1147,13 +1162,7 @@ export default function App() {
     try {
       // Feature 61: apply is per root — main refuses paths outside the
       // request's root, so a merged selection is split and run in queue order.
-      const byRoot = new Map<string, RenameItem[]>();
-      for (const item of items) {
-        const root = rootOf(item, scan.roots ?? [scan.rootPath]);
-        const list = byRoot.get(root);
-        if (list) list.push(item);
-        else byRoot.set(root, [item]);
-      }
+      const byRoot = splitByRoot(items, scan.roots ?? [scan.rootPath]);
 
       const totals = { renamedCount: 0, failedCount: 0, skippedCount: 0 };
       const problems: string[] = [];
@@ -1248,13 +1257,7 @@ export default function App() {
     progressStart.current = performance.now();
     try {
       // Same per-root split as a real apply: the checks must be identical.
-      const byRoot = new Map<string, RenameItem[]>();
-      for (const item of activeSelection) {
-        const root = rootOf(item, scan.roots ?? [scan.rootPath]);
-        const list = byRoot.get(root);
-        if (list) list.push(item);
-        else byRoot.set(root, [item]);
-      }
+      const byRoot = splitByRoot(activeSelection, scan.roots ?? [scan.rootPath]);
 
       const totals = { renamedCount: 0, failedCount: 0, skippedCount: 0 };
       let firstError = '';
@@ -1363,8 +1366,11 @@ export default function App() {
     [applyDepth, openFolders],
   );
 
-  /** Feature 69: everything the palette can run, with fresh closures. */
-  const commands = useMemo<Command[]>(() => {
+  /**
+   * Feature 69: everything the palette can run. Built fresh each render so a
+   * command can never fire a stale closure from an earlier preview.
+   */
+  const commands = ((): Command[] => {
     const list: Command[] = [
       {
         id: 'pick-folder',
@@ -1478,9 +1484,7 @@ export default function App() {
       });
     }
     return list;
-    // The closures inside are rebuilt each render anyway; these keys only
-    // decide when the list itself is worth recomputing.
-  }, [busy, roots, windowTargets, activeSelection, groupsOpen, scan, density, presets]);
+  })();
 
   const pathMatch = /^([A-Za-z]:\\?)(.*)$/.exec(rootPath);
   const drive = pathMatch?.[1] ?? '';

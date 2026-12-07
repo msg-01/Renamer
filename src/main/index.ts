@@ -11,9 +11,9 @@ import {
 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Renamer, ScanCancelledError, resolveRenamedPath } from './renamer';
+import { sanitizeRunRecipe } from './recipe';
 import { createSettingsStore, type SettingsStore } from './settingsStore';
 import { checkBatch } from '../shared/names';
-import { sanitizeRule } from '../shared/settings.ts';
 import { Verifier, type ItemSnapshot } from './verifier';
 import type {
   ApplyRequest,
@@ -63,34 +63,7 @@ const scanKey = (senderId: number, scanId: number) => `${senderId}:${scanId}`;
 const errorMessage = (cause: unknown): string =>
   cause instanceof Error ? cause.message : String(cause);
 
-const SCOPES: ReadonlySet<string> = new Set(['files', 'folders', 'both']);
-const DEPTH_MODES: ReadonlySet<string> = new Set(['from', 'only']);
 
-/**
- * Feature 62: turns anything a renderer (or a hand-edited sidecar) claims is a
- * run recipe into a valid one, or null. The rule goes through the same
- * sanitizer settings use, so a malformed payload can at worst drop the
- * recipe, never corrupt the journal folder.
- */
-function sanitizeRunRecipe(raw: unknown): RunRecipe | null {
-  if (typeof raw !== 'object' || raw === null) return null;
-  const record = raw as Record<string, unknown>;
-  const rootPath = typeof record.rootPath === 'string' ? record.rootPath : '';
-  if (!rootPath || !isAbsolute(rootPath)) return null;
-  const scope = SCOPES.has(String(record.scope)) ? (record.scope as ItemScope) : 'folders';
-  const depthMode = DEPTH_MODES.has(String(record.depthMode))
-    ? (record.depthMode as RunRecipe['depthMode'])
-    : 'from';
-  const level = Number(record.depthLevel);
-  return {
-    version: 1,
-    rootPath,
-    scope,
-    depthLevel: Number.isInteger(level) && level >= 1 && level <= 64 ? level : 1,
-    depthMode,
-    rule: sanitizeRule(record.rule),
-  };
-}
 
 /** Absolute, no trailing separator (except a bare drive root like `C:\`). */
 function normalizeDir(input: string): string {
