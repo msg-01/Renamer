@@ -945,7 +945,14 @@ export default function App() {
         if (ticket !== editTicket.current) return;
         const taken = hits.includes(item.oldPath);
         setScan((previous) => {
-          if (!previous || previous.rootPath !== root) return previous;
+          // The guard asks "is this result still about the preview on
+          // screen?", not "is it about the primary root": in a merged
+          // preview the edited item's own root must count as current.
+          if (!previous) return previous;
+          const current = previous.roots ?? [previous.rootPath];
+          if (!current.some((candidate) => candidate.toLowerCase() === root.toLowerCase())) {
+            return previous;
+          }
           const rest = previous.existing.filter(
             (candidate) => candidate.oldPath !== item.oldPath,
           );

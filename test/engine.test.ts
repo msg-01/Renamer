@@ -26,6 +26,7 @@ import {
 import { etaLabel } from '../src/renderer/src/lib/format.ts';
 import { fuzzyScore, rankCommands, type Command } from '../src/renderer/src/lib/commands.ts';
 import { sanitizeRunRecipe } from '../src/main/recipe.ts';
+import { isInsidePath } from '../src/shared/paths.ts';
 import {
   buildGroups,
   buildTree,
@@ -2548,6 +2549,30 @@ async function main() {
     check('junk depth falls back to 1', junk?.depthLevel, 1);
     check('junk depth mode falls back', junk?.depthMode, 'from');
     check('a junk rule sanitizes to the default rule', junk?.rule.files.mode, 'smart');
+  }
+
+  console.log('\n=== 40. one containment rule on both sides of the bridge ===');
+  {
+    check('a child is inside', isInsidePath('C:\\lib', 'C:\\lib\\sub\\x.txt'), true);
+    check('the root itself is not inside', isInsidePath('C:\\lib', 'C:\\lib'), false);
+    check('a sibling is not inside', isInsidePath('C:\\lib', 'C:\\libx\\x.txt'), false);
+    check('a parent is not inside', isInsidePath('C:\\lib\\sub', 'C:\\lib\\x.txt'), false);
+    check('an escape is not inside', isInsidePath('C:\\lib', 'C:\\other\\x.txt'), false);
+    check('case does not decide', isInsidePath('C:\\Lib', 'c:\\lib\\x.txt'), true);
+    check('forward slashes normalize', isInsidePath('C:/lib', 'C:\\lib\\x.txt'), true);
+    check('a trailing slash on the root is trimmed', isInsidePath('C:\\lib\\', 'C:\\lib\\x.txt'), true);
+  }
+
+  console.log('\n=== 41. main refuses oversized patterns outright ===');
+  {
+    const longPattern = `^(?<base>${'a'.repeat(1200)})$`;
+    let message = '';
+    try {
+      await Renamer.scan('C:\\nowhere', { pattern: longPattern });
+    } catch (cause) {
+      message = cause instanceof Error ? cause.message : String(cause);
+    }
+    check('the refusal names the limit', message.includes('too long'), true);
   }
 
   console.log(`\n${failures === 0 ? 'ALL TESTS PASSED' : `${failures} TEST(S) FAILED`}`);

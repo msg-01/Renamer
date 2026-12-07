@@ -14,6 +14,7 @@ import { Renamer, ScanCancelledError, resolveRenamedPath } from './renamer';
 import { sanitizeRunRecipe } from './recipe';
 import { createSettingsStore, type SettingsStore } from './settingsStore';
 import { checkBatch } from '../shared/names';
+import { isInsidePath } from '../shared/paths.ts';
 import { Verifier, type ItemSnapshot } from './verifier';
 import type {
   ApplyRequest,
@@ -52,12 +53,14 @@ const approvedRoots = new Set<string>();
 const activeScans = new Map<string, () => void>();
 
 /**
- * The last FULLY completed scan per renderer window, for the inference
+ * The last FULLY completed scans per renderer window, for the inference
  * preview. Written only after traversal AND target checks both finish
  * uncancelled, and dropped after any apply/revert that could move the names.
- * Keyed by sender so one window can never preview another window's names.
+ * Keyed by sender so one window can never preview another window's names;
+ * per-root inside, so the multi-root queue previews over every root it
+ * actually scanned — never a folder this window never opened.
  */
-const scanSnapshots = new Map<number, { rootPath: string; items: RenameItem[] }>();
+const scanSnapshots = new Map<number, Map<string, RenameItem[]>>();
 const scanKey = (senderId: number, scanId: number) => `${senderId}:${scanId}`;
 
 const errorMessage = (cause: unknown): string =>
@@ -72,8 +75,9 @@ function normalizeDir(input: string): string {
 }
 
 function isInside(root: string, candidate: string): boolean {
-  const rel = relative(root, candidate);
-  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+  // The shared helper is the single containment rule; main and the renderer
+  // batch selection with the same one so they cannot drift.
+  return isInsidePath(root, candidate);
 }
 
 function isDriveRoot(target: string): boolean {
@@ -398,8 +402,11 @@ function registerIpc(settingsStore: SettingsStore): void {
       approvedRoots.add(rootPath.toLowerCase());
 
       // Commit the preview snapshot only now: a response marked cancelled or
-      // error must never replace the previous completed scan.
-      scanSnapshots.set(event.sender.id, { rootPath, items });
+      // error must never replace the previous completed scan. Roots
+      // accumulate so a queued scan previews over the whole queue.
+      const snapshot = scanSnapshots.get(event.sender.id) ?? new Map<string, RenameItem[]>();
+      snapshot.set(rootPath.toLowerCase(), items);
+      scanSnapshots.set(event.sender.id, snapshot);
       event.sender.once('destroyed', () => scanSnapshots.delete(event.sender.id));
 
       return { rootPath, items, collisions, existing, ruleGaps, presetSuggestions };
@@ -474,9 +481,10 @@ function registerIpc(settingsStore: SettingsStore): void {
     const snapshot = scanSnapshots.get(event.sender.id);
     const root = typeof request?.rootPath === 'string' ? normalizeDir(request.rootPath) : '';
 
-    // The preview is only ever about THIS window's completed scan of THIS
-    // root. Anything else gets an honest error, not unrelated filenames.
-    if (!snapshot || !root || snapshot.rootPath !== root) {
+    // The preview is only ever about THIS window's completed scans. The root
+    // must be one this window actually scanned; the counts then describe the
+    // whole queue the window is looking at, in scan order.
+    if (!snapshot || !root || !snapshot.has(root.toLowerCase())) {
       return { ...empty, error: 'Scan this folder first; the preview uses its names.' };
     }
 
@@ -485,7 +493,8 @@ function registerIpc(settingsStore: SettingsStore): void {
         request?.itemType === 'file' || request?.itemType === 'directory'
           ? request.itemType
           : undefined;
-      return Renamer.previewInference(request?.rule, snapshot.items, itemType);
+      const items = [...snapshot.values()].flat();
+      return Renamer.previewInference(request?.rule, items, itemType);
     } catch (cause) {
       return { ...empty, error: errorMessage(cause) };
     }
@@ -594,9 +603,13 @@ function registerIpc(settingsStore: SettingsStore): void {
           rule: request.recipe.rule,
         });
         if (sanitized) {
-          const recipePath = result.logPath
-            .replace(/renames-/, 'recipe-')
-            .replace(/\.csv$/i, '.json');
+          // Anchor to the FILENAME, not the whole path: an unanchored
+          // replace would let a scanned folder named "renames-…" corrupt
+          // the sidecar location. Mirrors listRuns' derivation.
+          const recipePath = join(
+            dirname(result.logPath),
+            basename(result.logPath).replace(/^renames-/, 'recipe-').replace(/\.csv$/i, '.json'),
+          );
           await fs
             .writeFile(recipePath, JSON.stringify(sanitized, null, 2), 'utf8')
             .catch(() => {
@@ -669,7 +682,18 @@ function registerIpc(settingsStore: SettingsStore): void {
   });
 
   ipcMain.handle('shell:reveal', (_event, targetPath: string) => {
-    if (typeof targetPath === 'string' && isAbsolute(targetPath)) {
+    // Same trust gate as every other fs handler: only paths inside a root
+    // this window actually scanned may be revealed. The renderer only ever
+    // asks for the scan root itself or a journal under it, so the root
+    // being revealed exactly is allowed too.
+    const revealable =
+      typeof targetPath === 'string' &&
+      isAbsolute(targetPath) &&
+      [...approvedRoots].some((root) => {
+        const rel = relative(root, targetPath);
+        return rel === '' || (rel !== '' && !rel.startsWith('..') && !isAbsolute(rel));
+      });
+    if (revealable) {
       shell.showItemInFolder(targetPath);
     }
   });

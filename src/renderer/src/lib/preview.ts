@@ -1,5 +1,6 @@
 import type { DepthMode, RenameItem } from '../../../shared/types';
 import { withinDepth } from '../../../shared/depth.ts';
+import { isInsidePath } from '../../../shared/paths.ts';
 
 export type BoxState = 'on' | 'off' | 'part';
 
@@ -139,11 +140,10 @@ export function buildTree(rootPath: string | string[], items: RenameItem[]): Tre
       root,
     };
 
-    const prefix = `${root}\\`.toLowerCase();
     for (const item of items) {
       // A forest must not adopt another root's items: relativeSegments falls
       // back to the basename for foreign paths, which would duplicate rows.
-      if (!item.oldPath.replace(/\//g, '\\').toLowerCase().startsWith(prefix)) continue;
+      if (!isInsidePath(root, item.oldPath)) continue;
       const segments = relativeSegments(item.oldPath, root);
       if (segments.length === 0) continue;
 
@@ -196,11 +196,8 @@ export function rootOf(item: RenameItem, roots: readonly string[]): string {
   let best = '';
   for (const root of roots) {
     const normalized = normalizeRoot(root);
-    const prefix = `${normalized}\\`;
-    if (
-      item.oldPath.toLowerCase().startsWith(prefix.toLowerCase()) &&
-      normalized.length > best.length
-    ) {
+    // The same containment rule main enforces at apply, from shared/paths.
+    if (isInsidePath(normalized, item.oldPath) && normalized.length > best.length) {
       best = normalized;
     }
   }

@@ -32,6 +32,9 @@ import {
 /** Folders we never enter or rename. */
 const SKIP_NAMES = new Set(['$RECYCLE.BIN', 'System Volume Information', '_rename_logs']);
 
+/** Longest pattern main will compile; anything longer is refused outright. */
+const MAX_PATTERN_LENGTH = 1000;
+
 interface PatternHit {
   base: string;
   /** True when the pattern matched the name without its extension. */
@@ -400,6 +403,13 @@ export class Renamer {
     if (spec.kind === 'pattern') {
       const pattern = spec.pattern.trim();
       if (!pattern) return null;
+      // Renderer input is untrusted and this regex runs against every name
+      // in the main process. A bound on the pattern keeps a hand-crafted
+      // catastrophic-backtracking expression from being accepted at all;
+      // real rename patterns are far below it.
+      if (pattern.length > MAX_PATTERN_LENGTH) {
+        throw new Error(`${label}: regular expression is too long (max ${MAX_PATTERN_LENGTH})`);
+      }
       try {
         return { regex: new RegExp(pattern), steps: null };
       } catch (cause) {
