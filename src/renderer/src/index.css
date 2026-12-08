@@ -132,6 +132,12 @@ button {
   background: var(--bg);
 }
 
+/* The queue bar adds a third shell row; without this, it is squeezed into the
+   1fr row and its pills spill over the preview underneath. */
+.app:has(> .queue-bar) {
+  grid-template-rows: 56px auto minmax(0, 1fr);
+}
+
 header {
   display: flex;
   align-items: center;

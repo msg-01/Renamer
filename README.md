@@ -55,6 +55,21 @@ where a naive `_.*$` pattern would have destroyed titles like
   example and can always be set by hand.
 - **Four views** — List, Tree, Diff, Paths — over one shared selection, so
   switching views never changes what will be renamed.
+- **Drag and drop** — drop a folder on the window to scan it; drop several and
+  they join the queue.
+- **Folder queue** — scan several folders into one merged preview. Each root
+  keeps its own tree, nested picks collapse so nothing can be renamed twice,
+  and apply runs one careful request per root.
+- **Apply a group** — apply a subset per folder or per status ("Ready",
+  "Blocked", "Need you") over exactly the rows on screen.
+- **Run again** — every run records the rule, scope and depth it was made
+  under beside its journal, so History can reopen that folder with the same
+  rule and scan it afresh.
+- **Preset suggestions** — after a scan, saved presets whose rule fits the
+  names on screen are offered with the exact match count, computed by the
+  same engine as the scan.
+- **Command palette** — Ctrl+K finds any action by name: folders, rescan,
+  select, simulate, apply, views, themes, presets.
 - **Honest selection** — a folder's checkbox drives its whole branch and shows
   a dash with `n of m` when only part of it is selected. Clicking the row
   instead of the box selects the folder alone.
@@ -91,7 +106,8 @@ system-wide.
 
 ## Use
 
-1. **Choose folder** — the tree you want to scan.
+1. **Choose folder** — the tree you want to scan. You can also just drop a
+   folder on the window, or queue several with **Add to queue**.
 2. **What to rename** — Folders, Files, or Both.
 3. **Rule** — type one current → desired example and press **Work out the rule**,
    or switch to **Replace** and add find → replace steps, including numbering,
@@ -99,8 +115,10 @@ system-wide.
    *Same rule for both* toggle gives files and folders separate rules.
 4. **Depth** — accept the learned level, or set it with − / +.
 5. **Review** — switch between List, Tree, Diff and Paths; untick anything you
-   want left alone.
+   want left alone. **Groups** applies a subset per folder or per status, and
+   Ctrl+K opens the command palette.
 6. **Rename** — then verify in Explorer, or use **Undo** from the journal.
+   Past runs can be replayed with **Run again** in History.
 
 ## Build from source
 
@@ -112,15 +130,15 @@ npm run dev        # Vite dev server + Electron window, hot reload
 npm start          # run the built bundle (what Start Renamer.cmd calls)
 npm run build      # production bundles -> out/
 npm run typecheck  # TypeScript, no emit
-npm test           # engine test suite (331 checks)
+npm test           # engine test suite (494 checks)
 npm run dist       # NSIS installer + portable exe -> release/
 ```
 
 ## Publishing a release
 
 ```powershell
-git tag v0.4.0
-git push origin v0.4.0
+git tag v0.8.0
+git push origin v0.8.0
 ```
 
 `.github/workflows/release.yml` typechecks, runs the engine tests, builds the

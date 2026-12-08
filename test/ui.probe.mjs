@@ -2883,6 +2883,56 @@ async function main() {
     '1',
   );
 
+  console.log('\n=== the folder queue lays out its pills without overlap ===');
+
+  // Two fresh sibling roots, so the queue bar is the only thing under test.
+  const queueParent = path.join(os.tmpdir(), 'renamer-probe-queue');
+  const queueA = path.join(queueParent, 'Queue A');
+  const queueB = path.join(queueParent, 'Queue B');
+  await rm(queueParent, { recursive: true, force: true });
+  await mkdir(path.join(queueA, 'one_aa11bb'), { recursive: true });
+  await mkdir(path.join(queueB, 'two_bb22cc'), { recursive: true });
+  await evaluate(
+    cdp,
+    `window.__renamerOpenFolders([${JSON.stringify(queueA)}, ${JSON.stringify(queueB)}]).then(() => true)`,
+  );
+  check(
+    'both roots open',
+    await waitFor(cdp, `document.querySelectorAll('.queue-bar li').length === 2`, 300),
+    true,
+  );
+  await sleep(300);
+  const queueLayout = await evaluate(
+    cdp,
+    `JSON.stringify((() => {
+      const bar = document.querySelector('.queue-bar');
+      if (!bar) return { bar: null };
+      const barRect = bar.getBoundingClientRect();
+      const bodyRect = document.querySelector('.body')?.getBoundingClientRect();
+      const pills = [...bar.querySelectorAll('li')].map((li) => li.getBoundingClientRect());
+      return {
+        height: barRect.height,
+        pillsInside: pills.every((p) => p.top >= barRect.top && p.bottom <= barRect.bottom + 0.5),
+        bodyBelow: Boolean(bodyRect) && bodyRect.top >= barRect.bottom - 0.5,
+      };
+    })())`,
+  );
+  const layout = JSON.parse(queueLayout);
+  check('queue bar has a real row, not a squeezed sliver', layout.height > 30, true);
+  check('queue pills sit inside the bar', layout.pillsInside, true);
+  check('the preview starts below the queue bar', layout.bodyBelow, true);
+
+  // Removing one root hides the bar and leaves exactly one root behind.
+  await evaluate(
+    cdp,
+    `document.querySelector('.queue-bar li button[aria-label^="Remove"]')?.click()`,
+  );
+  check(
+    'removing a queued root closes the queue bar',
+    await waitFor(cdp, `!document.querySelector('.queue-bar')`, 200),
+    true,
+  );
+
   const errors = cdp.events.filter(
     (event) =>
       event.method === 'Runtime.exceptionThrown' ||

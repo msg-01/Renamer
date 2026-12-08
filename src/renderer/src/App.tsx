@@ -488,12 +488,15 @@ export default function App() {
     if (!import.meta.env.DEV) return;
     const testWindow = window as typeof window & {
       __renamerOpenFolder?: (path: string) => Promise<void>;
+      __renamerOpenFolders?: (paths: string[]) => Promise<void>;
     };
     testWindow.__renamerOpenFolder = openFolder;
+    testWindow.__renamerOpenFolders = openFolders;
     return () => {
       delete testWindow.__renamerOpenFolder;
+      delete testWindow.__renamerOpenFolders;
     };
-  }, [openFolder]);
+  }, [openFolder, openFolders]);
 
   /**
    * Feature 66: drop a folder (or several — they join the queue) on the
